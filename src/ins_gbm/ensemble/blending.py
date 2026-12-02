@@ -303,6 +303,17 @@ def _optimize_weights(
             raise ValueError("predicted values must be positive for deviance")
         if np.any(actual < 0) or (metric == "gamma_deviance" and np.any(actual == 0)):
             raise ValueError(f"actual values are outside the domain of {metric}")
+    else:
+        # Monetary severity targets can produce huge MSE gradients, causing
+        # SLSQP to report incompatible constraints even at feasible weights.
+        # A common scale preserves the minimizer while conditioning the loss.
+        scale = max(
+            1.0,
+            float(np.sqrt(np.mean(actual ** 2))),
+            float(np.sqrt(np.mean(preds ** 2))),
+        )
+        preds = preds / scale
+        actual = actual / scale
 
     y = pl.Series(actual)
     observation_weight = pl.Series(sample_weight) if sample_weight is not None else None

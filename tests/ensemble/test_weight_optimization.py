@@ -116,6 +116,29 @@ def test_weights_minimize_selected_loss(metric):
     assert weights[0] == pytest.approx(reference.x, abs=1e-4)
 
 
+@pytest.mark.parametrize("scale", [1., 1_000., 10_000., 1_000_000.])
+@pytest.mark.parametrize("weighted", [False, True])
+def test_mse_weights_are_stable_for_monetary_severity(scale, weighted):
+    rng = np.random.default_rng(42)
+    preds = rng.lognormal(1, .7, (17_000, 2))
+    actual = (preds @ np.array([.2, .8])) * rng.gamma(3, 1 / 3, len(preds))
+    observation_weight = rng.uniform(.1, 5, len(preds)) if weighted else None
+
+    # The two-model least-squares optimum has an independent closed form.
+    difference = preds[:, 0] - preds[:, 1]
+    optimum = np.clip(
+        np.average(difference * (actual - preds[:, 1]), weights=observation_weight)
+        / np.average(difference ** 2, weights=observation_weight),
+        0, 1,
+    )
+    weights = _optimize_weights(
+        preds * scale, actual * scale, sample_weight=observation_weight,
+    )
+    np.testing.assert_allclose(weights, [optimum, 1 - optimum], atol=1e-5)
+    assert weights.sum() == pytest.approx(1)
+    assert np.all(weights >= 0)
+
+
 @pytest.mark.parametrize("objective", ["poisson", "gamma"])
 def test_auto_metric_uses_fitted_distribution(folded_pipeline, monkeypatch, objective):
     data, pipeline = folded_pipeline

@@ -11,6 +11,7 @@ from tqdm.auto import tqdm
 from ins_gbm.data.folds import CVConfig, resolve_folds
 from ins_gbm.data.model_data import ModelData, slice_model_data
 from ins_gbm.data.schema import FeatureSchema
+from ins_gbm.preprocessing.encoder import OneHotEncoder
 
 if TYPE_CHECKING:
     from matplotlib.figure import Figure
@@ -389,6 +390,16 @@ class CrossValidationReport:
         row_folds: list = [None] * clean_data.n_rows
         fold_params: dict = {}
 
+        from ins_gbm.pipeline import ModelPipeline
+
+        recipe = self.recipe
+        encoder = recipe.encoder
+        if feature_stage == "encoded" and fold_features and type(encoder) is OneHotEncoder:
+            # The caller already fixed the features. Resolve just those indicator
+            # definitions before splitting so every fit can build the same columns.
+            reference = encoder.fit(clean_data.features, clean_data.schema)
+            recipe = replace(recipe, encoder=encoder._retain_selected_levels(reference, fold_features))
+
         fold_progress = tqdm(
             zip(unique_folds, folds),
             total=len(folds),
@@ -402,9 +413,7 @@ class CrossValidationReport:
                 row_folds[int(row_idx)] = fold_id
             train_data = slice_model_data(clean_data, train_idx)
             held_data = slice_model_data(clean_data, held_idx)
-            from ins_gbm.pipeline import ModelPipeline
-
-            fitted_pipeline = ModelPipeline(train_data, self.recipe).run(
+            fitted_pipeline = ModelPipeline(train_data, recipe).run(
                 feature_names=fold_features,
                 feature_stage=feature_stage,
             )

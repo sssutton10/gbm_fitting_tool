@@ -14,6 +14,7 @@ from ins_gbm.data.model_data import ModelData, slice_model_data
 from ins_gbm.ensemble._utils import (
     _apply_pipeline_recipe_fold_transforms,
     _predict_from_pipeline,
+    _recipe_with_fixed_encoded_levels,
     _resolve_ensemble_folds,
     _validate_ensemble_pipelines,
 )
@@ -164,10 +165,11 @@ class StackingEnsemble:
         for p_idx, (pipeline, pipeline_data) in enumerate(
             zip(fitted_pipelines, training_data)
         ):
+            recipe = _recipe_with_fixed_encoded_levels(pipeline)
             for train_idx, val_idx in fold_splits:
                 fold_train = slice_model_data(pipeline_data, train_idx)
                 fold_val = slice_model_data(pipeline_data, val_idx)
-                if self.refit == "retune" and pipeline.recipe.tuning is not None:
+                if self.refit == "retune" and recipe.tuning is not None:
                     from ins_gbm.pipeline import ModelPipeline
 
                     model_selected = getattr(pipeline, "model_selected_features", None)
@@ -178,11 +180,11 @@ class StackingEnsemble:
                             "feature_names": pipeline.selected_features,
                             "feature_stage": "encoded",
                         }
-                        if pipeline.recipe.selection is None
+                        if recipe.selection is None
                         and pipeline.selected_features is not None
                         else {}
                     )
-                    fold_pipeline = ModelPipeline(fold_train, pipeline.recipe).run(
+                    fold_pipeline = ModelPipeline(fold_train, recipe).run(
                         **run_kwargs
                     )
                     predictions = fold_pipeline.predict(fold_val, "response")

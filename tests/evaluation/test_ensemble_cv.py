@@ -457,6 +457,60 @@ def test_feature_stages_and_transform_refits_stay_inside_outer_fold(portfolio, m
     assert template.preprocessors[0].input_names == ["row", "x"]
 
 
+@pytest.mark.parametrize("workflow", ["recipe", "fixed", "retune"])
+def test_cv_retains_rare_selected_indicator(portfolio, monkeypatch, workflow):
+    from ins_gbm import HyperparameterTuner
+
+    data, recipe, _, _ = portfolio
+    data = replace(data, features=data.features.with_columns(
+        pl.when(pl.col("row") % 3 == 0).then(pl.lit("rare"))
+        .otherwise(pl.lit("common")).alias("cat"),
+    ))
+    names = ["x", "cat__rare", "row"]
+    if workflow != "recipe":
+        template = recipe.fit(data, feature_names=names, feature_stage="encoded")
+    if workflow == "retune":
+        tuner = HyperparameterTuner(
+            n_trials=1, cv=CVConfig(2, folds="random"), search_space={}, show_progress_bar=False,
+        )
+        template = replace(template, recipe=replace(recipe, tuning=tuner))
+
+    fits = []
+    original = LightGBMModel.fit
+
+    def record(self, train, *args, **kwargs):
+        assert train.feature_names == names
+        indicator = train.features["cat__rare"].to_numpy()
+        np.testing.assert_array_equal(indicator, train.features["row"].to_numpy() % 3 == 0)
+        fits.append(indicator)
+        return original(self, train, *args, **kwargs)
+
+    monkeypatch.setattr(LightGBMModel, "fit", record)
+    if workflow == "recipe":
+        result = recipe.cross_validate(data, feature_names=names, feature_stage="encoded")
+    else:
+        result = EnsemblePipeline([template], method="stacking", refit=workflow).cross_validate(
+            data, base_refit=workflow, show_progress_bar=False,
+        )
+
+    assert any(not indicator.any() for indicator in fits)
+    assert any(indicator.any() for indicator in fits)
+    assert result.predictions.height == data.n_rows
+    assert result.predictions["gbm"].is_finite().all()
+    assert result.row_folds.to_list() == data.cv_fold.to_list()
+
+
+def test_encoded_cv_still_rejects_missing_raw_input_and_unknown_indicator(portfolio):
+    data, recipe, _, _ = portfolio
+    template = recipe.fit(data, feature_names=["row", "cat__a"], feature_stage="encoded")
+    candidate = EnsemblePipeline([template], blend_weights=[1.0])
+    with pytest.raises(ValueError, match=r"missing columns: \['cat'\]"):
+        candidate.cross_validate(data.select_features(["row", "x"]), show_progress_bar=False)
+
+    with pytest.raises(ValueError, match=r"missing after encoding: \['cat__typo'\]"):
+        recipe.cross_validate(data, feature_names=["row", "cat__typo"], feature_stage="encoded")
+
+
 def test_candidate_alignment_and_config_validation(portfolio):
     data, recipe, first, _ = portfolio
     for candidates, kwargs, message in [

@@ -185,8 +185,9 @@ change a row's sampling probability.
 Both methods reuse the template's fitted hyperparameters without rerunning its
 tuner. Each member independently refits encoding, configured feature selection,
 and preprocessing. Manually fixed encoded/model feature subsets remain fixed.
-If a sample lacks a required encoded feature, fitting fails with the member
-index and seed rather than silently changing the selected feature set.
+A selected indicator from the template's `OneHotEncoder` is all zeros in a
+sample that lacks its level. Other missing required features still raise an
+error with the member index and seed.
 
 Members are fitted sequentially. The master seed determines model seeds and
 sampling reproducibly; `result.configuration` records the member seeds and
@@ -458,6 +459,16 @@ outer training rows only. Outer held-out targets are used only for scoring.
 Source fitted models/transforms never predict outer held-out rows. Explicit
 `train` data supplies the rows, so compact loaded templates work even though
 their original training data is not attached.
+
+For a fixed encoded feature list, CV retains the selected `OneHotEncoder`
+indicators even when their levels are absent from a training split. Those
+columns are all zeros during that fit. Held-out rows use their actual category
+values, and every fold contributes predictions. Ensemble CV resolves the
+selected levels from the fitted templates. `ModelRecipe.cross_validate(...,
+feature_stage="encoded")` resolves the explicitly named indicators against the
+input data. A fold can learn an effect from an indicator only when it varies
+in that fold's training rows. The original raw input is required, and unknown
+encoded feature names still raise an error.
 
 Fixed blends apply their fixed weights. OOF blends and stackers generate
 **inner** OOF predictions within the outer training rows to learn the

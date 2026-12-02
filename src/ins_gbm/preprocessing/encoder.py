@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 
 import polars as pl
 
@@ -27,6 +27,24 @@ class OneHotEncoder:
       column, just like any observed category.
     """
 
+    # A fixed feature selection can require a level absent from a training fold.
+    _required_levels: dict[str, list[str]] | None = field(default=None, repr=False)
+
+    def _retain_selected_levels(
+        self, reference: "FittedOneHotEncoder", feature_names: list[str]
+    ) -> "OneHotEncoder":
+        """Carry known indicator definitions for an explicitly fixed feature list."""
+        selected = set(feature_names)
+        existing = self._required_levels or {}
+        required = dict(existing)
+        for col, levels in reference.levels.items():
+            retained = {level for level in levels if f"{col}__{level}" in selected}
+            if retained:
+                required[col] = sorted(retained.union(required.get(col, ())))
+        if required == existing:
+            return self
+        return replace(self, _required_levels=required)
+
     def fit(
         self, features: pl.DataFrame, schema: FeatureSchema
     ) -> "FittedOneHotEncoder":
@@ -38,6 +56,7 @@ class OneHotEncoder:
             schema (FeatureSchema): Optional feature schema; inferred when omitted.
         """
         levels: dict[str, list[str]] = {}
+        required = self._required_levels or {}
         for col in schema.categorical:
             unique = (
                 features[col]
@@ -47,7 +66,7 @@ class OneHotEncoder:
                 .sort()
                 .to_list()
             )
-            levels[col] = unique
+            levels[col] = sorted(set(unique).union(required[col])) if col in required else unique
 
         numeric_cols = list(schema.numeric)
         ordinal_cols = list(schema.ordinal)

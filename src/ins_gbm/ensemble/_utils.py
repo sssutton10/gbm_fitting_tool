@@ -10,6 +10,7 @@ from ins_gbm.data.dtypes import FIT_DTYPE
 from ins_gbm.data.folds import CVConfig, resolve_folds
 from ins_gbm.data.model_data import ModelData
 from ins_gbm.preprocessing.chain import TransformFitResult, fit_transform_chain
+from ins_gbm.preprocessing.encoder import FittedOneHotEncoder, OneHotEncoder
 
 if TYPE_CHECKING:
     from ins_gbm.pipeline import FittedPipeline, ModelRecipe
@@ -135,11 +136,26 @@ def _apply_pipeline_recipe_fold_transforms(
     return result.data, result.chain.transform(fold_val)
 
 
+def _recipe_with_fixed_encoded_levels(pipeline: FittedPipeline) -> ModelRecipe:
+    """Retain the known indicators in a fitted member's manual selection."""
+    recipe = pipeline.recipe
+    reference = getattr(pipeline, "encoder", None)
+    if (
+        recipe.selection is None
+        and pipeline.selected_features is not None
+        and type(recipe.encoder) is OneHotEncoder
+        and type(reference) is FittedOneHotEncoder
+    ):
+        encoder = recipe.encoder._retain_selected_levels(reference, pipeline.selected_features)
+        return replace(recipe, encoder=encoder)
+    return recipe
+
+
 def _fit_pipeline_transforms(
     pipeline: FittedPipeline, data: ModelData
 ) -> TransformFitResult:
     """Refit transforms, retaining manual encoded and model feature subsets."""
-    recipe = deepcopy(pipeline.recipe)
+    recipe = deepcopy(_recipe_with_fixed_encoded_levels(pipeline))
     model_selected = getattr(pipeline, "model_selected_features", None)
     if recipe.selection is None and pipeline.selected_features is not None:
         encoded = fit_transform_chain(data, encoder=recipe.encoder)

@@ -13,7 +13,10 @@ import numpy as np
 from loky import ProcessPoolExecutor, cpu_count
 
 from ins_gbm.data.model_data import ModelData, slice_model_data
-from ins_gbm.ensemble._utils import _apply_pipeline_recipe_fold_transforms
+from ins_gbm.ensemble._utils import (
+    _apply_pipeline_recipe_fold_transforms,
+    _recipe_with_fixed_encoded_levels,
+)
 
 if TYPE_CHECKING:
     from ins_gbm.pipeline import FittedPipeline, ModelRecipe
@@ -72,7 +75,7 @@ class _FoldRecipe:
     @classmethod
     def from_pipeline(cls, pipeline: FittedPipeline) -> _FoldRecipe:
         return cls(
-            pipeline.recipe, pipeline.fitted_model.params,
+            _recipe_with_fixed_encoded_levels(pipeline), pipeline.fitted_model.params,
             pipeline.fitted_model.framework, pipeline.selected_features,
             pipeline.model_selected_features,
         )

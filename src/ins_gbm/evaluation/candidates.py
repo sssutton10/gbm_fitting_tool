@@ -15,7 +15,9 @@ from ins_gbm.data.dtypes import FIT_DTYPE
 from ins_gbm.data.folds import CVConfig, resolve_folds
 from ins_gbm.data.model_data import ModelData, slice_model_data
 from ins_gbm.data.selection_candidates import select_raw_candidates
-from ins_gbm.ensemble._utils import _refit_pipeline, _validate_ensemble_pipelines
+from ins_gbm.ensemble._utils import (
+    _recipe_with_fixed_encoded_levels, _refit_pipeline, _validate_ensemble_pipelines,
+)
 from ins_gbm.ensemble.blending import BlendingEnsemble
 from ins_gbm.ensemble.pipeline import EnsemblePipeline
 from ins_gbm.ensemble.resampling import ResamplingEnsemble, _member_params
@@ -125,7 +127,8 @@ def _template_spec(template, data, refit):
     names = list(template.input_feature_names)
     data.select_features(names)  # Fail missing raw columns before training.
     return _FitSpec(
-        template.recipe, names, dict(template.fitted_model.params), template,
+        _recipe_with_fixed_encoded_levels(template), names,
+        dict(template.fitted_model.params), template,
         retune=refit == "retune",
     )
 
