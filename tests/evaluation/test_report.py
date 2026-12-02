@@ -53,7 +53,9 @@ def test_compare_does_not_accept_redundant_evaluation_argument(poisson_parquet):
     assert set(report.metrics()["model"].unique()) == {"a", "b"}
     assert "double_lift_score" in report.metrics()["metric"]
     assert report.double_lift_score() == 0.0
-    assert report.plot_double_lift() is not None
+    assert report.plot_double_lift(relative=True).axes[0].get_ylabel().startswith(
+        "Relativity"
+    )
 
 
 def test_named_model_comparison_exports_double_lift(poisson_parquet, tmp_path):
@@ -70,5 +72,5 @@ def test_named_model_comparison_exports_double_lift(poisson_parquet, tmp_path):
             "b": (fitted, data, data),
         }
     )
-    report.export(str(tmp_path))
+    report.export(str(tmp_path), double_lift_relative=True)
     assert os.path.exists(tmp_path / "double_lift_a_vs_b.png")

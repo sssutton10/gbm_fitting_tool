@@ -96,8 +96,14 @@ def plot_double_lift(
     n_bins: int = 10,
     labels: tuple[str, str] = ("Model A", "Model B"),
     output_path: str | None = None,
+    *,
+    relative: bool = False,
 ) -> matplotlib.figure.Figure:
-    """Plot double lift.
+    """Plot bucket means in ascending order of the B/A prediction ratio.
+
+    The middle buckets are near the weighted median of the row ratios.
+    With ``relative=True``, divide each bucket mean by its series' overall
+    weighted mean. Each overall mean must be finite and nonzero.
 
     Args:
         actual (pl.Series): Observed outcomes aligned with predictions.
@@ -107,6 +113,7 @@ def plot_double_lift(
         n_bins (int): Number of bins used to summarize predictions. Defaults to 10.
         labels (tuple[str, str]): Labels for the two plotted models.
         output_path (Optional[str]): Optional file path for the generated figure.
+        relative (bool): Plot ratios to each series' overall mean. Defaults to False.
     """
     import matplotlib.pyplot as plt
 
@@ -120,16 +127,27 @@ def plot_double_lift(
         n_bins=n_bins,
     )
     bin_labels = summary["bucket"].to_numpy()
-    avg_actual = summary["actual"].to_numpy()
-    avg_a = summary["model1"].to_numpy()
-    avg_b = summary["model2"].to_numpy()
+    means = summary.select("actual", "model1", "model2").to_numpy()
+    y_label = "Mean value"
+    if relative:
+        overall_means = np.average(means, axis=0, weights=summary["weight"].to_numpy())
+        if not np.all(np.isfinite(overall_means) & (overall_means != 0)):
+            raise ValueError(
+                "Double-lift relativities require a finite, nonzero overall "
+                "weighted mean for actuals and each model"
+            )
+        means = means / overall_means
+        y_label = "Relativity (overall mean = 1.0)"
+    avg_actual, avg_a, avg_b = means.T
 
     fig, ax = plt.subplots(figsize=(8, 5))
     ax.plot(bin_labels, avg_actual, "o-", label="Actual", color="black")
     ax.plot(bin_labels, avg_a, "s--", label=labels[0], color="steelblue")
     ax.plot(bin_labels, avg_b, "^--", label=labels[1], color="darkorange")
+    if relative:
+        ax.axhline(1.0, color="gray", linestyle=":", linewidth=1)
     ax.set_xlabel("Bucket (sorted by B/A ratio)")
-    ax.set_ylabel("Mean value")
+    ax.set_ylabel(y_label)
     ax.set_title("Double Lift Chart")
     ax.legend()
     ax.grid(True, alpha=0.3)

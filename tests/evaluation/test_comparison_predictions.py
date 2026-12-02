@@ -29,5 +29,6 @@ def test_report_comparison_predictions(poisson_parquet):
     )
     assert set(report.metrics()["model"].unique()) == {"GBM", "legacy"}
     assert "double_lift_score" in report.metrics()["metric"]
-    assert report.plot_double_lift("legacy") is not None
+    fig = report.plot_double_lift("legacy", relative=True)
+    assert fig.axes[0].get_ylabel().startswith("Relativity")
     assert isinstance(report.double_lift_score("legacy"), float)

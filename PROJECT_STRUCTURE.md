@@ -1396,12 +1396,15 @@ Primary methods:
 - `plot_ave(output_path=None)`
 - `plot_calibration(output_path=None)`
 - `plot_feature_importance(output_path=None)`
-- `plot_double_lift(name, output_path=None)`
+- `plot_double_lift(name, output_path=None, *, other_name=None, n_bins=10, relative=False)`
 - `double_lift_score(name, other_name=None, n_bins=10, deviation="absolute")`
-- `export(output_dir)`
+- `export(output_dir, *, double_lift_relative=False)`
 
 `plot_double_lift()` also works in named-model comparison mode. Pass
 `name`/`other_name`, or omit both when the report contains exactly two models.
+Pass `relative=True` to divide each bucket mean by its own series' overall
+weighted mean, so `1.0` represents that overall mean. Use
+`export(output_dir, double_lift_relative=True)` to save charts on this scale.
 Comparison metrics include `double_lift_score`; positive values favor the
 second model and negative values favor the first.
 
@@ -1459,7 +1462,8 @@ Returns `CVResult`:
 `benchmark_col` or `fold_col` from its special role. Pass
 `feature_stage="encoded"` to select named columns after each fold fits its
 encoder. In benchmark mode,
-`CVResult.plot_double_lift()` plots the OOF GBM and benchmark predictions,
+`CVResult.plot_double_lift()` plots the OOF GBM and benchmark predictions and
+accepts `relative=True` for the same relativity scale.
 `CVResult.double_lift_score()` returns their signed score, and fold/summary
 metrics include `double_lift_score`.
 

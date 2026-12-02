@@ -339,6 +339,7 @@ def double_lift_score(
     """Score model 2 against model 1 from a double-lift table.
 
     The absolute score is ``sum(|model1 - actual| - |model2 - actual|)``.
+    The sum gives equal weight to each bucket's error difference.
     Positive values favor model 2, negative values favor model 1, and zero is
     a tie. Relative deviation applies the same comparison on ratio errors.
 

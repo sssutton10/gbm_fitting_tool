@@ -94,6 +94,7 @@ class EvaluationReport:
         *,
         other_name: str | None = None,
         n_bins: int = 10,
+        relative: bool = False,
     ):
         """Plot double lift for a benchmark or a pair of named models.
 
@@ -106,6 +107,7 @@ class EvaluationReport:
             output_path (Optional[str]): Optional file path for the generated figure.
             other_name (Optional[str]): Name of the second model or benchmark. Optional.
             n_bins (int): Number of bins used to summarize predictions. Defaults to 10.
+            relative (bool): Plot each line relative to its overall weighted mean.
         """
         if self._comparison_models is not None:
             # Accept ``plot_double_lift("a", "b")`` while preserving the
@@ -135,6 +137,7 @@ class EvaluationReport:
                 n_bins=min(n_bins, len(actual)),
                 labels=(name, other_name),
                 output_path=output_path,
+                relative=relative,
             )
 
         if (
@@ -164,6 +167,7 @@ class EvaluationReport:
             n_bins=min(n_bins, len(actual)),
             labels=("GBM", name),
             output_path=output_path,
+            relative=relative,
         )
 
     def double_lift_score(
@@ -276,15 +280,16 @@ class EvaluationReport:
             self.fitted_model.feature_importance(), output_path=output_path
         )
 
-    def export(self, output_dir: str) -> None:
+    def export(self, output_dir: str, *, double_lift_relative: bool = False) -> None:
         """Write evaluation metrics and figures to the output directory.
 
         Args:
             output_dir (str): Directory for saved artifacts.
+            double_lift_relative (bool): Export double-lift charts as relativities.
         """
         os.makedirs(output_dir, exist_ok=True)
         if self._comparison_models is not None:
-            self._export_comparison(output_dir)
+            self._export_comparison(output_dir, double_lift_relative=double_lift_relative)
             return
         self.metrics().write_csv(os.path.join(output_dir, "metrics.csv"))
         self.plot_lift(output_path=os.path.join(output_dir, "lift.png"))
@@ -300,6 +305,7 @@ class EvaluationReport:
                     output_path=os.path.join(
                         output_dir, f"double_lift_GBM_vs_{name}.png"
                     ),
+                    relative=double_lift_relative,
                 )
 
     @classmethod
@@ -345,11 +351,12 @@ class EvaluationReport:
                 )
         return pl.DataFrame(rows)
 
-    def _export_comparison(self, output_dir: str) -> None:
+    def _export_comparison(self, output_dir: str, *, double_lift_relative: bool) -> None:
         """Write comparison metrics to the requested output directory.
 
         Args:
             output_dir (str): Directory for saved artifacts.
+            double_lift_relative (bool): Export double-lift charts as relativities.
         """
         self._comparison_metrics().write_csv(os.path.join(output_dir, "metrics.csv"))
         model_items = list(self._comparison_models.items())
@@ -360,6 +367,7 @@ class EvaluationReport:
                 output_path=os.path.join(
                     output_dir, f"double_lift_{name_a}_vs_{name_b}.png"
                 ),
+                relative=double_lift_relative,
             )
 
     def _prediction_double_lift_score(

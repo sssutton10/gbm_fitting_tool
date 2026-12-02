@@ -338,7 +338,9 @@ def test_benchmark_col_adds_benchmark_rows(poisson_raw):
     assert "gbm" in models_in_metrics
     assert "double_lift_score" in result.fold_metrics["metric"]
     assert np.isfinite(result.double_lift_score())
-    assert result.plot_double_lift() is not None
+    assert result.plot_double_lift(relative=True).axes[0].get_ylabel().startswith(
+        "Relativity"
+    )
 
 
 def test_n_folds_less_than_2_raises(poisson_raw):

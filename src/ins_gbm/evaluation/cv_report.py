@@ -157,6 +157,7 @@ class CVResult:
         *,
         n_bins: int = 10,
         output_path: str | None = None,
+        relative: bool = False,
     ) -> Figure:
         """Plot an out-of-fold double-lift chart for two stored predictions.
 
@@ -165,6 +166,7 @@ class CVResult:
             model_b (str): Name of the candidate model. Defaults to 'benchmark'.
             n_bins (int): Number of bins used to summarize predictions. Defaults to 10.
             output_path (Optional[str]): Optional file path for the generated figure.
+            relative (bool): Plot each line relative to its overall weighted mean.
         """
         from ins_gbm.evaluation.metrics import _double_lift_metric_inputs
         from ins_gbm.evaluation.plots import plot_double_lift
@@ -186,6 +188,7 @@ class CVResult:
             n_bins=min(n_bins, len(actual)),
             labels=(model_a, model_b),
             output_path=output_path,
+            relative=relative,
         )
 
     def _comparison_predictions(
