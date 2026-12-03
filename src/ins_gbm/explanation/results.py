@@ -48,6 +48,51 @@ def _validate_xlim(xlim):
     return bounds
 
 
+def _dependence_groups(x, contributions, numeric):
+    rows = np.flatnonzero(np.isfinite(x) & np.isfinite(contributions))
+    rows = rows[np.argsort(x[rows], kind="stable")]
+    ordered = x[rows]
+    boundaries = np.flatnonzero(ordered[1:] != ordered[:-1]) + 1
+    if numeric:
+        group_size = max(8, min(50, len(rows) // 10))
+        # Only start a group at a new value so tied values stay together.
+        buckets = boundaries // group_size
+        boundaries = boundaries[np.diff(buckets, prepend=0) > 0]
+    return np.split(rows, boundaries)
+
+
+def _interaction_score(candidate, contributions, groups, categorical):
+    score = 0.
+    for rows in groups:
+        rows = rows[np.isfinite(candidate[rows])]
+        n = len(rows)
+        if n < 4:
+            continue
+        x = candidate[rows]
+        y = contributions[rows]
+        if np.all(x == x[0]) or np.all(y == y[0]):
+            continue
+        y = y / np.max(np.abs(y))
+        y -= y.mean()
+        total = np.dot(y, y)
+        if categorical:
+            _, codes, counts = np.unique(x, return_inverse=True, return_counts=True)
+            predictors = len(counts) - 1
+            if n <= predictors + 1:
+                continue
+            sums = np.bincount(codes, weights=y)
+            r_squared = np.dot(sums, sums / counts) / total
+        else:
+            predictors = 1
+            x = x / np.max(np.abs(x))
+            x -= x.mean()
+            r_squared = np.dot(x, y)**2 / (np.dot(x, x) * total)
+        # Weight by observed pairs. Missing values and unusable groups add no evidence.
+        adjusted = 1 - (1 - min(r_squared, 1.)) * (n - 1) / (n - predictors - 1)
+        score += n * max(adjusted, 0.)
+    return score
+
+
 @dataclass
 class EffectResult:
     """PDP/ICE predictions or centered ALE effects, plus empirical support.
@@ -343,13 +388,17 @@ class ShapResult:
         Returns
         -------
         matplotlib.figure.Figure
-            Beeswarm of stored contributions. Numeric values determine color;
-            categories use display codes rather than a numerical effect scale.
+            Beeswarm of stored contributions with a relative color scale for
+            each feature. Categories use ordered display codes for coloring.
         """
         import matplotlib.pyplot as plt
+        from matplotlib.cm import ScalarMappable
+        from matplotlib.colors import Normalize
 
         names = self.summary().head(top_n)["feature"].to_list()[::-1]
         fig, ax = plt.subplots(figsize=(8, max(4, len(names) * .35)))
+        cmap = "coolwarm"
+        alpha = .65
         for index, name in enumerate(names):
             values = self.contributions.filter(pl.col("feature") == name).group_by("row").agg(
                 pl.col("contribution").mean()).sort("row")["contribution"].to_numpy()
@@ -368,10 +417,15 @@ class ShapResult:
                 steps = np.arange(len(positions))
                 offsets[positions] = np.where(steps % 2, -(steps + 1) // 2, steps // 2)
             offsets *= .3 / max(1, np.abs(offsets).max())
-            ax.scatter(values, index + offsets, c=colors, cmap="coolwarm", s=12, alpha=.65, plotnonfinite=True)
+            ax.scatter(values, index + offsets, c=colors, cmap=cmap, s=12, alpha=alpha, plotnonfinite=True)
+        if names:
+            color_scale = ScalarMappable(norm=Normalize(0, 1), cmap=cmap)
+            colorbar = fig.colorbar(color_scale, ax=ax, alpha=alpha,
+                                    label="Feature value or level (per feature)")
+            colorbar.set_ticks([0, 1], labels=["Low", "High"])
         ax.set_yticks(range(len(names)), names)
         ax.axvline(0, color="gray", linewidth=.7)
-        ax.set_xlabel(f"SHAP contribution ({self.settings['units']}); color = feature value/level")
+        ax.set_xlabel(f"SHAP contribution ({self.settings['units']})")
         self._label_plot(ax)
         return _save(fig, output_path)
 
@@ -425,7 +479,29 @@ class ShapResult:
         ax.legend()
         return _save(fig, output_path)
 
-    def plot_dependence(self, feature, color_by=None, output_path=None):
+    def _dependence_color(self, feature, x_values, contributions, numeric):
+        groups = _dependence_groups(np.asarray(x_values), contributions, numeric)
+        metadata = self.settings["feature_metadata"]
+        best_score = 0.
+        color_by, color = None, None
+        for name in self.samples.columns:
+            if name == feature:
+                continue
+            series = self.samples[name]
+            categorical = (metadata.get(name, {}).get("kind") == "categorical"
+                           or not series.dtype.is_numeric())
+            if categorical:
+                if series.dtype.is_float():
+                    series = series.set(~series.is_finite(), None)
+                series = series.cast(pl.String).rank("dense")
+            candidate = series.cast(pl.Float64).to_numpy()
+            score = _interaction_score(candidate, contributions, groups, categorical)
+            if score > best_score:
+                best_score = score
+                color_by, color = name, candidate
+        return color_by, color
+
+    def plot_dependence(self, feature, color_by=None, output_path=None, *, auto_color=False):
         """Plot a feature's observed values against its stored SHAP contributions.
 
         Parameters
@@ -436,10 +512,16 @@ class ShapResult:
             SHAP values; it does not calculate a partial dependence curve.
         color_by : str, optional
             Feature in ``samples`` used to color points. Numeric values are used
-            directly; categorical values use display codes. None uses one color.
+            directly and categorical values use display codes. An explicit
+            feature takes precedence over automatic selection.
         output_path : str or pathlib.Path, optional
             Image file to save; suffix selects format. Parent must exist.
             None returns the figure without saving.
+        auto_color : bool, default=False
+            With ``color_by=None``, select the other feature most associated
+            with SHAP contributions within groups of similar plotted values.
+            This exploratory ranking uses the plotted sample. If no candidate
+            scores above zero, use a single color.
 
         Returns
         -------
@@ -453,21 +535,31 @@ class ShapResult:
             pl.col("contribution").mean()).sort("row")
         if not values.height:
             raise ValueError(f"Unknown feature {feature}")
+        contributions = values["contribution"].to_numpy()
         x = self.samples[feature]
         numeric = self.settings["feature_metadata"][feature]["kind"] == "numeric"
         if numeric:
             x_values = x.to_numpy()
             labels = None
         else:
-            labels = x.cast(pl.String).fill_null("missing").unique(maintain_order=True).to_list()
-            x_values = [labels.index(v) for v in x.cast(pl.String).fill_null("missing")]
+            levels = x.cast(pl.String).fill_null("missing")
+            labels = levels.unique(maintain_order=True).to_list()
+            codes = {label: index for index, label in enumerate(labels)}
+            x_values = [codes[level] for level in levels]
         color = None
+        selected_automatically = auto_color and color_by is None
+        cmap = None
         if color_by:
             series = self.samples[color_by]
             color = series.to_numpy() if series.dtype.is_numeric() else series.cast(pl.String).fill_null("missing").rank("dense").to_numpy()
+            cmap = "viridis"
+        elif selected_automatically:
+            color_by, color = self._dependence_color(feature, x_values, contributions, numeric)
+            if color is not None:
+                cmap = plt.get_cmap("viridis").with_extremes(bad="gray")
         fig, ax = plt.subplots(figsize=(8, 5))
-        dots = ax.scatter(x_values, values["contribution"], c=color, cmap="viridis" if color_by else None)
-        if color_by:
+        dots = ax.scatter(x_values, contributions, c=color, cmap=cmap, plotnonfinite=selected_automatically)
+        if color is not None:
             fig.colorbar(dots, ax=ax, label=color_by + " (category codes where applicable)")
         if labels is not None:
             ax.set_xticks(range(len(labels)), labels, rotation=45, ha="right")

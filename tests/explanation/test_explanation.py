@@ -15,6 +15,7 @@ from ins_gbm import (
 )
 from ins_gbm.ensemble.blending import FittedBlendingEnsemble
 from ins_gbm.ensemble.stacking import FittedStackingEnsemble
+from ins_gbm.explanation.results import ShapResult
 from ins_gbm.models.base import FittedModel
 from ins_gbm.progress import PipelineCancelled
 
@@ -330,21 +331,80 @@ def test_weighting_groups_repeats_segments_exports_and_plots(tmp_path):
     import matplotlib.pyplot as plt
 
     data = population()
-    report = analytic(data, lambda f: 1 + f["x"].to_numpy() + f["z"].to_numpy()).explain(data, background=data)
+    report = analytic(data, lambda f: (1 + f["x"].to_numpy()) * (1 + f["z"].to_numpy())).explain(data, background=data)
     result = report.shap(engine="permutation", n_permutations=1, n_repeats=2)
     grouped = result.summary(groups={"all": ["x", "z"]})
     summed = result.contributions.group_by("repeat", "row").agg(pl.col("contribution").sum())
     np.testing.assert_allclose(grouped["mean_abs_contribution"][0], summed["contribution"].abs().mean())
     assert result.segment_summary(["a", "b"] * 8).height == 4
     result.export(tmp_path / "shap")
+    beeswarm = result.plot_beeswarm()
+    assert beeswarm.axes[1].get_ylabel() == "Feature value or level (per feature)"
     result.plot_waterfall(output_path=tmp_path / "waterfall.svg")
-    result.plot_dependence("x", color_by="z", output_path=tmp_path / "dependence.png")
+    automatic = result.plot_dependence("x", auto_color=True)
+    assert automatic.axes[1].get_ylabel().startswith("z ")
+    assert len(result.plot_dependence("x").axes) == 1
+    manual = result.plot_dependence("x", "x", tmp_path / "dependence.png", auto_color=True)
+    assert manual.axes[1].get_ylabel().startswith("x ")
+    assert (tmp_path / "dependence.png").stat().st_size > 0
     report.pdp(["x", "z"], grid_size=3).export(tmp_path / "pdp")
     report.ice("x", grid_size=3, centered=True).export(tmp_path / "ice")
     report.ale("x", bins=2).export(tmp_path / "ale")
     assert (tmp_path / "shap/settings.json").exists()
     assert (tmp_path / "pdp/support.csv").exists()
     plt.close("all")
+
+
+@pytest.mark.parametrize("categorical", [False, True])
+def test_dependence_auto_color_uses_within_group_variation(categorical):
+    import matplotlib.colors as mcolors
+    import matplotlib.pyplot as plt
+
+    group = np.repeat(np.arange(4), 12)
+    signal = np.tile(np.arange(12), 4)
+    distractor = np.tile([0, 1, 1, 0], 12)
+    order = np.random.default_rng(42).permutation(len(group))
+    if categorical:
+        primary = [f"level {value}" for value in group]
+        candidate = [float(value % 3) for value in signal]
+        effect = np.choose(signal % 3, [2., -3., 1.])
+    else:
+        primary = group
+        candidate = signal.tolist()
+        effect = signal
+    candidate[0] = None
+    samples = pl.DataFrame({"primary": primary, "distractor": distractor, "signal": candidate,
+                            "tied": candidate, "missing": [None] * len(group)})[order]
+    # The distractor dominates each repeat but cancels in the plotted average.
+    response = (group * 100 + (2 * (group % 2) - 1) * effect)[order]
+    noise = 1000 * distractor[order]
+    contributions = pl.DataFrame({"feature": ["primary"] * (2 * len(group)),
+                                  "row": np.tile(np.arange(len(group)), 2),
+                                  "repeat": np.repeat([0, 1], len(group)),
+                                  "contribution": np.r_[response + noise, response - noise]})
+    metadata = {name: {"kind": "numeric"} for name in samples.columns}
+    if categorical:
+        for name in ("primary", "signal", "tied"):
+            metadata[name]["kind"] = "categorical"
+    settings = {"units": "response", "feature_metadata": metadata}
+    result = ShapResult(contributions, pl.DataFrame(), samples, settings, np.ones(len(group)))
+    figure = result.plot_dependence("primary", auto_color=True)
+    try:
+        assert figure.axes[1].get_ylabel().startswith("signal ")
+        figure.canvas.draw()
+        dots = figure.axes[0].collections[0]
+        np.testing.assert_allclose(dots.get_offsets()[:, 1], response)
+        np.testing.assert_allclose(dots.get_facecolors()[np.flatnonzero(order == 0)[0]], mcolors.to_rgba("gray"))
+    finally:
+        plt.close(figure)
+
+    for fallback_samples in (samples.select("primary"), samples.select("primary").with_columns(
+            pl.lit(.1).alias("constant"), pl.lit(None).alias("missing"))):
+        fallback = replace(result, samples=fallback_samples).plot_dependence("primary", auto_color=True)
+        try:
+            assert len(fallback.axes) == 1
+        finally:
+            plt.close(fallback)
 
 
 def test_optional_dependency_validation_cancellation_and_sampling(monkeypatch):

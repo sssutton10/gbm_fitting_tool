@@ -112,13 +112,18 @@ def test_raw_diagnostic_exports_and_plot_labels(tmp_path):
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
-    result = native_blend(portfolio()).explain(portfolio()).weighted_member_shap(max_samples=4)
+    result = native_blend(portfolio()).explain(portfolio()).weighted_member_shap()
     result.export(tmp_path)
     metadata = json.loads((tmp_path / "settings.json").read_text())
     assert metadata["explanation_target"] == "weighted_member_raw"
     assert "not the final" in metadata["limitations"][0]
     assert (tmp_path / "importance.svg").exists()
-    for fig in [result.plot_importance(), result.plot_beeswarm(), result.plot_dependence("region"), result.plot_waterfall()]:
+    beeswarm = result.plot_beeswarm()
+    assert [tick.get_text() for tick in beeswarm.axes[1].get_yticklabels()] == ["Low", "High"]
+    dependence = result.plot_dependence("region", auto_color=True)
+    color_feature = dependence.axes[1].get_ylabel().removesuffix(" (category codes where applicable)")
+    assert color_feature in set(result.samples.columns) - {"region"}
+    for fig in [result.plot_importance(), beeswarm, dependence, result.plot_waterfall()]:
         assert "raw-score diagnostic" in fig.axes[0].get_title()
         plt.close(fig)
 

@@ -56,6 +56,7 @@ importance = report.shap(max_samples=20, max_background=20, n_permutations=2)
 print(importance.summary())
 importance.plot_waterfall(row=0)
 importance.plot_beeswarm()
+importance.plot_dependence("driver_age", auto_color=True)
 importance.plot_dependence("driver_age", color_by="vehicle_age")
 importance.export("output/explanations/shap")
 
@@ -74,6 +75,12 @@ Create the pipeline with `recipe.fit(training)` or restore it with `load_model`.
 Choose a representative training/reference population with the same feature
 definitions as scoring data. Do not pass `fitted.train_data`, one-hot matrices,
 or manually computed PCA scores to `.explain()`.
+
+`auto_color=True` selects the feature whose values best explain variation in
+SHAP contributions among rows with similar plotted feature values. The
+colorbar names the selected feature. This exploratory ranking uses the plotted
+sample, so the choice can change with the sample. If no candidate has a positive
+score, the plot uses one color. Pass `color_by` to choose the feature yourself.
 
 The deliberately small SHAP budget is a first-run check. Increase explanation
 rows, reference rows, and permutations after checking runtime and repeat stability.
