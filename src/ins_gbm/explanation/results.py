@@ -28,14 +28,14 @@ def _metadata(directory, settings):
     )
 
 
-def _validate_xlim(xlim):
+def _validate_axis_limits(limits, argument):
     """Normalize optional numeric plot bounds for storage and Matplotlib."""
-    if xlim is None:
+    if limits is None:
         return None
     try:
-        if isinstance(xlim, (str, bytes)):
+        if isinstance(limits, (str, bytes)):
             raise ValueError
-        bounds = list(xlim)
+        bounds = list(limits)
         if len(bounds) != 2:
             raise ValueError
         bounds = [None if v is None else float(v) for v in bounds]
@@ -44,8 +44,33 @@ def _validate_xlim(xlim):
         if all(v is not None for v in bounds) and bounds[0] >= bounds[1]:
             raise ValueError
     except (TypeError, ValueError, OverflowError) as exc:
-        raise ValueError("xlim must be (lower, upper) with finite increasing bounds or None") from exc
+        raise ValueError(f"{argument} must be (lower, upper) with finite increasing bounds or None") from exc
     return bounds
+
+
+def _set_plot_limits(ax, limits, *, vertical=False):
+    """Apply display bounds with autoscale padding based on the capped span."""
+    if limits is None or limits == [None, None]:
+        return
+    lower, upper = limits
+    if vertical:
+        get_limits, set_limits = ax.get_ylim, ax.set_ylim
+        data_limits, margin = ax.dataLim.intervaly, ax.margins()[1]
+    else:
+        get_limits, set_limits = ax.get_xlim, ax.set_xlim
+        data_limits, margin = ax.dataLim.intervalx, ax.margins()[0]
+    if lower is None or upper is None:
+        auto_lower, auto_upper = get_limits()
+        auto_span = auto_upper - auto_lower
+        if lower is None:
+            data_lower = data_limits[0]
+            lower = (max(auto_lower, data_lower - margin * (upper - data_lower))
+                     if np.isfinite(data_lower) and data_lower < upper else upper - auto_span)
+        else:
+            data_upper = data_limits[1]
+            upper = (min(auto_upper, data_upper + margin * (data_upper - lower))
+                     if np.isfinite(data_upper) and data_upper > lower else lower + auto_span)
+    set_limits(lower, upper)
 
 
 def _dependence_groups(x, contributions, numeric):
@@ -113,7 +138,7 @@ class EffectResult:
     support: pl.DataFrame
     settings: dict
 
-    def plot(self, output_path=None, *, xlim=None):
+    def plot(self, output_path=None, *, xlim=None, ylim=None):
         """Plot stored effects with observed support, without recalculating them.
 
         Parameters
@@ -129,6 +154,9 @@ class EffectResult:
             and stored tables stay unchanged. Use (None, None) for automatic
             limits even when the result has stored bounds. Not supported for
             categorical plots or two-feature heatmaps.
+        ylim : pair of float or None, optional
+            Displayed prediction or effect bounds for a one-feature plot.
+            Use None for either bound to keep that end automatic.
 
         Returns
         -------
@@ -141,10 +169,13 @@ class EffectResult:
 
         features = self.settings["features"]
         kind = self.settings["method"]
-        limits = _validate_xlim(self.settings.get("xlim") if xlim is None else xlim)
-        if limits is not None and (len(features) != 1 or
-                                  self.settings["feature_metadata"][features[0]]["kind"] != "numeric"):
+        x_limits = _validate_axis_limits(self.settings.get("xlim") if xlim is None else xlim, "xlim")
+        y_limits = _validate_axis_limits(ylim, "ylim")
+        if x_limits is not None and (len(features) != 1 or
+                                    self.settings["feature_metadata"][features[0]]["kind"] != "numeric"):
             raise ValueError("xlim requires a one-feature numeric plot")
+        if y_limits is not None and len(features) != 1:
+            raise ValueError("ylim requires a one-feature effect plot")
         value_column = "effect" if kind == "ale" else "prediction"
         fig, (ax, density) = plt.subplots(2, 1, figsize=(8, 6), height_ratios=[4, 1])
         if len(features) == 2:
@@ -182,8 +213,9 @@ class EffectResult:
             if not numeric:
                 ax.set_xticks(x, [_label(v) for v in values], rotation=45, ha="right")
             ax.set_ylabel(self.settings["units"] + (" (centered difference)" if kind == "ale" or self.settings.get("centered") else ""))
-        if limits is not None:
-            ax.set_xlim(*limits)
+        if x_limits is not None:
+            ax.set_xlim(*x_limits)
+        _set_plot_limits(ax, y_limits, vertical=True)
         ax.set_xlabel(features[0])
         ax.set_title(f"{kind.upper()} — {self.settings['prediction_type']}")
         if "count" in self.support.columns:
@@ -343,7 +375,7 @@ class ShapResult:
             pl.col("row").n_unique().alias("n_rows"),
         )
 
-    def plot_importance(self, top_n=20, groups=None, output_path=None):
+    def plot_importance(self, top_n=20, groups=None, output_path=None, *, xlim=None):
         """Plot a horizontal bar chart of weighted mean absolute SHAP values.
 
         Parameters
@@ -357,6 +389,9 @@ class ShapResult:
         output_path : str or pathlib.Path, optional
             Image file to save; suffix selects format. Parent must exist.
             None returns the figure without saving.
+        xlim : pair of float or None, optional
+            Displayed bounds for mean absolute contributions. Use None for
+            either bound to keep that end automatic.
 
         Returns
         -------
@@ -365,14 +400,16 @@ class ShapResult:
         """
         import matplotlib.pyplot as plt
 
+        limits = _validate_axis_limits(xlim, "xlim")
         table = self.summary(groups).head(top_n).reverse()
         fig, ax = plt.subplots(figsize=(8, max(4, table.height * .3)))
         ax.barh(table["feature"], table["mean_abs_contribution"])
+        _set_plot_limits(ax, limits)
         ax.set_xlabel(f"Mean absolute SHAP contribution ({self.settings['units']})")
         self._label_plot(ax)
         return _save(fig, output_path)
 
-    def plot_beeswarm(self, top_n=20, output_path=None):
+    def plot_beeswarm(self, top_n=20, output_path=None, *, xlim=None):
         """Plot per-row SHAP contributions colored by feature values.
 
         Parameters
@@ -384,6 +421,9 @@ class ShapResult:
         output_path : str or pathlib.Path, optional
             Image file to save; suffix selects format. Parent must exist.
             None returns the figure without saving.
+        xlim : pair of float or None, optional
+            Displayed bounds for signed contributions. Use None for either
+            bound to keep that end automatic. Point packing uses visible values.
 
         Returns
         -------
@@ -395,6 +435,7 @@ class ShapResult:
         from matplotlib.cm import ScalarMappable
         from matplotlib.colors import Normalize
 
+        limits = _validate_axis_limits(xlim, "xlim")
         names = self.summary().head(top_n)["feature"].to_list()[::-1]
         fig, ax = plt.subplots(figsize=(8, max(4, len(names) * .35)))
         cmap = "coolwarm"
@@ -408,14 +449,21 @@ class ShapResult:
                 colors[~np.isfinite(colors)] = np.nan
             else:
                 colors = color.cast(pl.String).fill_null("missing").rank("dense").to_numpy()
-            # Pack points vertically within narrow contribution bins.
-            width = np.ptp(values)
-            bins = np.floor((values - values.min()) / (width if width else 1) * 40).astype(int)
+            # Keep off-screen outliers out of the bins used to pack visible points.
+            visible = np.arange(len(values))
+            if limits is not None:
+                lower, upper = limits
+                visible = np.flatnonzero((values >= (-np.inf if lower is None else lower)) &
+                                         (values <= (np.inf if upper is None else upper)))
             offsets = np.zeros(len(values))
-            for cell in np.unique(bins):
-                positions = np.flatnonzero(bins == cell)
-                steps = np.arange(len(positions))
-                offsets[positions] = np.where(steps % 2, -(steps + 1) // 2, steps // 2)
+            if visible.size:
+                shown = values[visible]
+                width = np.ptp(shown)
+                bins = np.floor((shown - shown.min()) / (width if width else 1) * 40).astype(int)
+                for cell in np.unique(bins):
+                    positions = visible[bins == cell]
+                    steps = np.arange(len(positions))
+                    offsets[positions] = np.where(steps % 2, -(steps + 1) // 2, steps // 2)
             offsets *= .3 / max(1, np.abs(offsets).max())
             ax.scatter(values, index + offsets, c=colors, cmap=cmap, s=12, alpha=alpha, plotnonfinite=True)
         if names:
@@ -425,11 +473,12 @@ class ShapResult:
             colorbar.set_ticks([0, 1], labels=["Low", "High"])
         ax.set_yticks(range(len(names)), names)
         ax.axvline(0, color="gray", linewidth=.7)
+        _set_plot_limits(ax, limits)
         ax.set_xlabel(f"SHAP contribution ({self.settings['units']})")
         self._label_plot(ax)
         return _save(fig, output_path)
 
-    def plot_waterfall(self, row=0, repeat=0, top_n=20, output_path=None):
+    def plot_waterfall(self, row=0, repeat=0, top_n=20, output_path=None, *, xlim=None):
         """Show how signed contributions connect one baseline to its prediction.
 
         Parameters
@@ -447,6 +496,9 @@ class ShapResult:
         output_path : str or pathlib.Path, optional
             Image file to save; suffix selects format. Parent must exist.
             None returns the figure without saving.
+        xlim : pair of float or None, optional
+            Displayed bounds on the stored prediction scale, including the
+            baseline and signed steps. Use None to keep either end automatic.
 
         Returns
         -------
@@ -455,6 +507,7 @@ class ShapResult:
         """
         import matplotlib.pyplot as plt
 
+        limits = _validate_axis_limits(xlim, "xlim")
         table = self.contributions.filter((pl.col("row") == row) & (pl.col("repeat") == repeat))
         pred = self.predictions.filter((pl.col("row") == row) & (pl.col("repeat") == repeat))
         if pred.height != 1:
@@ -474,6 +527,7 @@ class ShapResult:
         ax.axvline(base, color="gray", linestyle="--", label=f"Reference {base:.5g}")
         final = pred["prediction"][0]
         ax.axvline(final, color="black", label=f"{self.settings.get('score_label', 'Prediction')} {final:.5g}")
+        _set_plot_limits(ax, limits)
         ax.set_xlabel(self.settings["units"])
         self._label_plot(ax)
         ax.legend()
@@ -501,7 +555,7 @@ class ShapResult:
                 color_by, color = name, candidate
         return color_by, color
 
-    def plot_dependence(self, feature, color_by=None, output_path=None, *, auto_color=False):
+    def plot_dependence(self, feature, color_by=None, output_path=None, *, auto_color=False, ylim=None):
         """Plot a feature's observed values against its stored SHAP contributions.
 
         Parameters
@@ -522,6 +576,9 @@ class ShapResult:
             with SHAP contributions within groups of similar plotted values.
             This exploratory ranking uses the plotted sample. If no candidate
             scores above zero, use a single color.
+        ylim : pair of float or None, optional
+            Displayed bounds for signed contributions. Use None for either
+            bound to keep that end automatic.
 
         Returns
         -------
@@ -531,6 +588,7 @@ class ShapResult:
         """
         import matplotlib.pyplot as plt
 
+        limits = _validate_axis_limits(ylim, "ylim")
         values = self.contributions.filter(pl.col("feature") == feature).group_by("row").agg(
             pl.col("contribution").mean()).sort("row")
         if not values.height:
@@ -563,6 +621,7 @@ class ShapResult:
             fig.colorbar(dots, ax=ax, label=color_by + " (category codes where applicable)")
         if labels is not None:
             ax.set_xticks(range(len(labels)), labels, rotation=45, ha="right")
+        _set_plot_limits(ax, limits, vertical=True)
         ax.set_xlabel(feature)
         ax.set_ylabel(f"SHAP contribution ({self.settings['units']})")
         self._label_plot(ax)

@@ -367,6 +367,26 @@ before masking/caching shortcuts. Ensembles also evaluate their members. Start
 small on wide datasets. `batch_size` limits prediction-call size; it does not
 cap the number of rows calculated or retained in result tables.
 
+### Display limits for explanation plots
+
+Use `(lower, upper)` to zoom the value axis. Either bound can be `None` to
+autoscale that end. Use `ylim` when contributions or effects run vertically,
+and `xlim` for the horizontal SHAP charts.
+
+```python
+values.plot_dependence("driver_age", ylim=(-0.05, 0.05))
+values.plot_beeswarm(xlim=(-0.05, 0.05))
+values.plot_importance(xlim=(None, 0.05))
+values.plot_waterfall(row=0, xlim=(0.0, 0.5))
+report.ice("driver_age").plot(ylim=(None, 0.5))
+```
+
+Limits affect only the figure, including a figure saved via `output_path`.
+All rows still contribute to summaries and exported tables. In a capped
+beeswarm, visible points are packed using their own contribution range. The
+`ylim` option also works for one-feature PDP and ALE, including categorical
+PDP. In two-feature heatmaps, effects are shown on the color scale.
+
 ## Weighted member raw-score diagnostic
 
 For a fixed-weight Poisson/Gamma blend of LightGBM, XGBoost and/or CatBoost,

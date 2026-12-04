@@ -166,11 +166,35 @@ def test_axis_limits_reject_heatmaps_and_categories():
         report.ale(["x", "z"], bins=2, xlim=(0, 2))
     with pytest.raises(ValueError, match="one-feature numeric"):
         report.ale(["x", "z"], bins=2).plot(xlim=(0, 2))
+    with pytest.raises(ValueError, match="ylim requires a one-feature"):
+        report.pdp(["x", "z"], grid_size=3).plot(ylim=(0, 2))
     categorical = data.with_features(data.features.with_columns(
         pl.Series("region", ["A", "B"] * 8)))
     result = fit(categorical, encoder=OneHotEncoder()).explain(categorical).pdp("region")
     with pytest.raises(ValueError, match="one-feature numeric"):
         result.plot(xlim=(0, 2))
+    import matplotlib.pyplot as plt
+    figure = result.plot(ylim=(0, 2))
+    assert figure.axes[0].get_ylim() == (0, 2)
+    plt.close(figure)
+
+
+@pytest.mark.parametrize("method", ["pdp", "ice", "ale"])
+def test_effect_ylim_caps_only_the_main_plot(method):
+    import matplotlib.pyplot as plt
+
+    data = population()
+    report = analytic(data, lambda f: 1 + f["x"].to_numpy() ** 3).explain(data)
+    options = {"edges": {"x": [0, 1, 2, 3]}} if method == "ale" else {}
+    result = getattr(report, method)("x", **options)
+    full = result.plot()
+    capped = result.plot(ylim=(None, 5))
+    assert full.axes[0].get_ylim()[1] > 5
+    assert capped.axes[0].get_ylim()[1] == 5
+    assert capped.axes[0].get_ylim()[0] >= full.axes[0].get_ylim()[0]
+    assert capped.axes[1].get_ylim() == full.axes[1].get_ylim()
+    plt.close(full)
+    plt.close(capped)
 
 
 def test_mixed_native_one_hot_and_selected_levels():
@@ -353,6 +377,42 @@ def test_weighting_groups_repeats_segments_exports_and_plots(tmp_path):
     assert (tmp_path / "shap/settings.json").exists()
     assert (tmp_path / "pdp/support.csv").exists()
     plt.close("all")
+
+
+def test_shap_plot_limits_preserve_outliers_in_stored_values(tmp_path):
+    import matplotlib.pyplot as plt
+
+    contributions = pl.DataFrame({"feature": ["x"] * 4, "row": range(4), "repeat": [0] * 4,
+                                  "contribution": [-1., 0., 1., 1000.]})
+    predictions = pl.DataFrame({"row": range(4), "repeat": [0] * 4, "base_value": [2.] * 4,
+                                 "prediction": [1., 2., 3., 1002.]})
+    result = ShapResult(contributions, predictions, pl.DataFrame({"x": range(4)}),
+                        {"units": "response", "feature_metadata": {"x": {"kind": "numeric"}}}, np.ones(4))
+    full = result.plot_dependence("x")
+    capped = result.plot_dependence("x", ylim=(None, 2), output_path=tmp_path / "capped.svg")
+    assert full.axes[0].get_ylim()[1] > 1000
+    assert capped.axes[0].get_ylim()[1] == 2
+    assert -2 < capped.axes[0].get_ylim()[0] <= -1
+    np.testing.assert_allclose(capped.axes[0].collections[0].get_offsets()[:, 1], contributions["contribution"])
+    assert (tmp_path / "capped.svg").is_file()
+
+    swarm = result.plot_beeswarm(xlim=(-2, 2))
+    assert swarm.axes[0].get_xlim() == (-2, 2)
+    np.testing.assert_allclose(swarm.axes[0].collections[0].get_offsets()[:, 0], contributions["contribution"])
+    np.testing.assert_allclose(swarm.axes[0].collections[0].get_offsets()[:, 1], 0)
+    importance = result.plot_importance(xlim=(0, 2))
+    assert importance.axes[0].get_xlim() == (0, 2)
+    assert importance.axes[0].patches[0].get_width() == 250.5
+    waterfall = result.plot_waterfall(row=3, xlim=(0, 5))
+    assert waterfall.axes[0].get_xlim() == (0, 5)
+    assert waterfall.axes[0].patches[0].get_width() == 1000
+    assert result.contributions.equals(contributions)
+    for fig in (full, capped, swarm, importance, waterfall):
+        plt.close(fig)
+    with pytest.raises(ValueError, match="ylim"):
+        result.plot_dependence("x", ylim=(2, -2))
+    with pytest.raises(ValueError, match="xlim"):
+        result.plot_beeswarm(xlim=(None, np.inf))
 
 
 @pytest.mark.parametrize("categorical", [False, True])

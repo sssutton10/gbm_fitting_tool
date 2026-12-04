@@ -367,6 +367,10 @@ separate member results.
 machine; None preserves backend defaults. This is an inference-only setting,
 not a worker count or a process-wide limit on preprocessing pools.
 
+To keep outliers from stretching a chart, pass `ylim=(-0.05, 0.05)` to
+`plot_dependence()` or `xlim=(-0.05, 0.05)` to `plot_beeswarm()`. These bounds
+change only the display.
+
 See the [complete guide](docs/explanations.md) for interpretation, sampling,
 weighting, saved models, output schemas, and troubleshooting. Keep the final
 holdout reserved until model choices are locked; explanation-driven revisions

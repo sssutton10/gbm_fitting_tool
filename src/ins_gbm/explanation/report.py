@@ -12,7 +12,7 @@ from ins_gbm.preprocessing.encoder import _NUMERIC_FILL
 from ins_gbm.progress import PipelineCancelled, ProgressEvent
 
 from .adapter import PredictionAdapter
-from .results import EffectResult, ShapResult, _validate_xlim
+from .results import EffectResult, ShapResult, _validate_axis_limits
 
 
 def _positive_integer(value, name):
@@ -363,7 +363,7 @@ class ExplanationReport:
             ValueError. Exposure and offsets stay fixed. No result is cached.
         """
         names = self._features(features)
-        xlim = _validate_xlim(xlim)
+        xlim = _validate_axis_limits(xlim, "xlim")
         if xlim is not None and len(names) != 1:
             raise ValueError("xlim requires a one-feature numeric plot")
         if set(edges or {}) - set(names):
