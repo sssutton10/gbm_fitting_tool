@@ -296,8 +296,9 @@ class FittedPipeline:
             cache_max_rows. A supplied mapping
             computes SHAP immediately and sets defaults for future SHAP calls.
             An empty mapping uses SHAP defaults, including all data rows. None
-            keeps construction lazy. Only the tree-path-dependent engine can
-            compute SHAP without a background.
+            keeps construction lazy. Interventional and permutation
+            explanations require a background. Tree-path explanations use
+            the fitted tree statistics.
 
         Returns
         -------

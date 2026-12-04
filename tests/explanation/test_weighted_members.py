@@ -38,12 +38,7 @@ def native_blend(data):
     return EnsemblePipeline(members, blend_weights=[.5, .3, .2]).run()
 
 
-@pytest.mark.parametrize("backend, objective", [
-    ("lightgbm", "poisson"),
-    ("catboost", "gamma"),
-    ("xgboost", "poisson"),
-])
-def test_single_tree_path_response_matches_native_member(backend, objective):
+def single_categorical_model(backend, objective):
     pytest.importorskip(backend)
     data = portfolio(objective)
     category_effect = data.features["region"].replace_strict({"A": 1., "B": 2., "C": 4., "D": 8.})
@@ -59,6 +54,16 @@ def test_single_tree_path_response_matches_native_member(backend, objective):
     fitted = recipe.fit(data)
     scoring = replace(data, offset=pl.Series(np.linspace(-.5, .5, data.n_rows)),
                       exposure=pl.Series(np.linspace(.5, 2, data.n_rows)) if objective == "poisson" else None)
+    return fitted, data, scoring
+
+
+@pytest.mark.parametrize("backend, objective", [
+    ("lightgbm", "poisson"),
+    ("catboost", "gamma"),
+    ("xgboost", "poisson"),
+])
+def test_single_tree_path_response_matches_native_member(backend, objective):
+    fitted, data, scoring = single_categorical_model(backend, objective)
     engine = "tree_path_dependent"
     report = fitted.explain(scoring, batch_size=3, shap_kwargs=dict(engine=engine, max_samples=9))
     result = report.shap()
@@ -93,6 +98,65 @@ def test_single_tree_path_response_matches_native_member(backend, objective):
         fitted.explain(scoring, prediction_type="link").shap(engine=engine)
     with pytest.raises(ValueError, match="requires a single model"):
         blend.explain(scoring).shap(engine=engine)
+
+
+@pytest.mark.parametrize("backend, objective", [("lightgbm", "poisson"), ("catboost", "gamma")])
+def test_single_native_categorical_tree_matches_weighted_log_scores(backend, objective):
+    fitted, data, scoring = single_categorical_model(backend, objective)
+    options = dict(engine="tree", max_samples=9)
+    report = fitted.explain(scoring, prediction_type="link", batch_size=3)
+    preview = report.inspect_shap(**options)
+    assert preview["selected_engine"] == "tree_path_dependent"
+    assert preview["tree_eligible"]
+    assert preview["background_rows"] == 0
+    assert preview["explanation_target"] == "context_free_link"
+    result = report.shap(**options)
+    assert result.settings["engine"] == result.settings["perturbation"] == preview["selected_engine"]
+    assert result.settings["requested_engine"] == "tree"
+    assert result.settings["background_indices"] is None
+    assert result.settings["background_rows"] == 0
+    assert result.settings["explanation_target"] == preview["explanation_target"]
+    assert result.settings["context"] == "Scoring exposure and offset excluded"
+
+    blend = EnsemblePipeline([fitted], blend_weights=[1.]).run().explain(scoring)
+    weighted = blend.weighted_member_shap(max_samples=9)
+    np.testing.assert_array_equal(result.predictions["source_row"], weighted.predictions["source_row"])
+    for column in ("base_value", "prediction"):
+        np.testing.assert_allclose(result.predictions[column], weighted.predictions[column], atol=2e-6)
+    np.testing.assert_allclose(result.predictions["residual"], 0, atol=2e-6)
+    assert result.contributions.filter(pl.col("feature") == "region")["contribution"].abs().max() > 0
+    for feature in report.feature_names:
+        np.testing.assert_allclose(
+            result.contributions.filter(pl.col("feature") == feature)["contribution"],
+            weighted.contributions.filter(pl.col("feature") == feature)["contribution"],
+            atol=2e-6)
+    scoring_link = fitted.predict(scoring, "link").to_numpy()[result.settings["row_indices"]]
+    assert not np.allclose(result.predictions["prediction"], scoring_link)
+
+    with_background = fitted.explain(scoring, background=data, prediction_type="link", batch_size=3)
+    assert with_background.inspect_shap(**options)["background_rows"] == 0
+    assert with_background.inspect_shap()["selected_engine"] == "permutation"
+    with_reference = with_background.shap(**options)
+    assert with_reference.predictions.equals(result.predictions)
+    assert with_reference.contributions.equals(result.contributions)
+    raw = fitted.explain(scoring, background=data, prediction_type="link", feature_space="raw")
+    assert raw.inspect_shap(**options)["selected_engine"] is None
+    with pytest.raises(ValueError, match="Raw-feature"):
+        raw.shap(**options)
+    assert blend.member_shap(**options)[0].settings["explanation_target"] == "context_free_link"
+
+
+def test_explicit_tree_preserves_numeric_and_one_hot_behavior():
+    fitted, data, _ = single_categorical_model("lightgbm", "poisson")
+    numeric = fitted.recipe.fit(data, feature_names=["x", "z"])
+    report = numeric.explain(data, background=data, prediction_type="link")
+    assert report.inspect_shap(engine="tree")["selected_engine"] == "tree"
+    assert report.shap(engine="tree", max_samples=3).settings["perturbation"] == "interventional"
+    encoded = replace(fitted.recipe, encoder=OneHotEncoder()).fit(data)
+    one_hot = encoded.explain(data, background=data, prediction_type="link")
+    assert one_hot.inspect_shap(engine="tree")["selected_engine"] is None
+    with pytest.raises(ValueError, match="Categorical/grouped one-hot"):
+        one_hot.shap(engine="tree")
 
 
 @pytest.mark.parametrize("objective", ["poisson", "gamma"])
