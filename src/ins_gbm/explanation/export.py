@@ -77,13 +77,13 @@ def _feature_stem(index, feature):
     return f"{index:03d}_{safe or 'feature'}"
 
 
-def _shap_tables(result):
+def _shap_tables(result, detail_tables):
     summary = None
     with _continue_on_error("SHAP importance summary"):
         summary = result.summary()
     if summary is not None:
         yield "importance", summary
-    for name in ("contributions", "predictions", "samples"):
+    for name in detail_tables:
         yield name, getattr(result, name)
 
 
@@ -96,7 +96,7 @@ def export_explanations(result, destination, *, include_dependence, auto_color, 
         return
 
     _metadata(destination, result.settings)
-    for name, table in _shap_tables(result):
+    for name, table in _shap_tables(result, ("contributions", "predictions", "samples")):
         table.write_csv(destination / f"{name}.csv")
     for stem, title, plot in charts:
         _save_plot(plot, destination / stem, title)
@@ -184,7 +184,7 @@ def _export_workbook(destination, result, charts, pdps):
             chart_sheet.hide_gridlines(2)
             chart_sheet.set_column(0, 0, 115)
             heading = workbook.add_format({"bold": True, "font_color": "#FFFFFF", "bg_color": "#23425C"})
-            for name, frame in _shap_tables(result):
+            for name, frame in _shap_tables(result, ("samples",)):
                 _WorkbookTable(workbook, name.title(), frame.columns, heading).append(frame.iter_rows())
             settings = _WorkbookTable(workbook, "Settings", ["section", "key", "part", "value"], heading)
             settings.append(_settings_rows("SHAP", result.settings))

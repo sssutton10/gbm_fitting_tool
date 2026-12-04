@@ -432,6 +432,8 @@ def test_report_export_one_pdp_and_dependence_per_ensemble_feature(tmp_path, mon
                   shap_kwargs={"engine": "permutation", "max_samples": 4, "n_permutations": 1},
                   pdp_kwargs={"grids": {"x": [0, 3], "z": [0, 3]}})
     assert colors == [(feature, True) for feature in report.feature_names]
+    assert (tmp_path / "contributions.csv").is_file()
+    assert (tmp_path / "predictions.csv").is_file()
     assert (tmp_path / "importance.svg").is_file()
     assert (tmp_path / "beeswarm.png").is_file()
     assert sorted(path.name for path in (tmp_path / "pdp").iterdir()) == ["001_x", "002_z"]
@@ -459,8 +461,8 @@ def test_report_excel_export_bundles_tables_and_figures(tmp_path):
     with ZipFile(path) as workbook:
         book = ElementTree.fromstring(workbook.read("xl/workbook.xml"))
         sheets = [sheet.attrib["name"] for sheet in book.findall(".//{*}sheet")]
-        assert sheets == ["Charts", "Importance", "Contributions", "Predictions", "Samples", "Settings", "PDP", "PDP support"]
-        pdp = ElementTree.fromstring(workbook.read("xl/worksheets/sheet7.xml"))
+        assert sheets == ["Charts", "Importance", "Samples", "Settings", "PDP", "PDP support"]
+        pdp = ElementTree.fromstring(workbook.read("xl/worksheets/sheet5.xml"))
         assert [cell.text for cell in pdp.findall(".//{*}t")] == [
             "feature", "value", "prediction", "x", "x", "z", "z", "region", "east", "region", "=west",
         ]

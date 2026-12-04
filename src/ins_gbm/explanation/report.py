@@ -516,9 +516,11 @@ class ExplanationReport:
         """Export SHAP summary plots and optional one-feature plots for this report.
 
         A directory receives CSV, JSON, PNG and SVG files. A path ending in
-        ``.xlsx`` receives one workbook with tables, settings and embedded plots
-        (requires the ``excel`` extra). ``include_pdp`` calculates one PDP per
-        report feature using ``pdp_kwargs``. ``include_dependence`` adds a SHAP
+        ``.xlsx`` receives one workbook with summaries, samples, settings and
+        embedded plots (requires the ``excel`` extra). Row-level SHAP contributions
+        and predictions are available in the folder export. ``include_pdp``
+        calculates one PDP per report feature using ``pdp_kwargs``.
+        ``include_dependence`` adds a SHAP
         dependence plot per explained feature, with optional ``auto_color``.
         Ensemble PDPs and default SHAP use the ensemble's combined predictions.
 

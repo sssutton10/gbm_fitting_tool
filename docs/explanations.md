@@ -652,9 +652,12 @@ report.export("output/explanations.xlsx", include_pdp=True, include_dependence=T
               auto_color=False, shap_result=importance)
 ```
 
-The workbook embeds all requested plots on `Charts` and includes the SHAP tables,
-PDP values and support, and settings on separate worksheets. `shap_result` reuses
-an existing result from the report, including a weighted member diagnostic. If
+The workbook embeds all requested plots on `Charts` and includes SHAP importance,
+feature samples, PDP values and support, and settings on separate worksheets.
+The folder export also includes row-level SHAP contributions and predictions.
+
+`shap_result` reuses an existing result from the report, including a weighted
+member diagnostic. If
 omitted, `report.export()` calls `shap()` with `shap_kwargs` and needs a background
 population. To export just an existing SHAP result and its charts, call
 `importance.export("output/shap.xlsx", include_dependence=True)`.

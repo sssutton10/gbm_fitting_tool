@@ -640,8 +640,10 @@ class ShapResult:
             settings.json, and importance/beeswarm figures in PNG and SVG.
             Existing files with these names are overwritten. Does not recalculate
             SHAP; figures and importance use the stored contributions.
-            Use a path ending in ``.xlsx`` to write one workbook with embedded
-            figures instead. This requires the ``excel`` extra.
+            Use a path ending in ``.xlsx`` to write one workbook with summaries,
+            samples, settings and embedded figures. The row-level contributions
+            and predictions are available in the folder export. Excel requires
+            the ``excel`` extra.
             Individual plot failures are printed to stderr and export continues.
         include_dependence : bool, default=False
             Include an individual SHAP dependence plot for every feature.
