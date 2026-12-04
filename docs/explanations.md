@@ -76,11 +76,9 @@ Choose a representative training/reference population with the same feature
 definitions as scoring data. Do not pass `fitted.train_data`, one-hot matrices,
 or manually computed PCA scores to `.explain()`.
 
-`auto_color=True` selects the feature whose values best explain variation in
-SHAP contributions among rows with similar plotted feature values. The
-colorbar names the selected feature. This exploratory ranking uses the plotted
-sample, so the choice can change with the sample. If no candidate has a positive
-score, the plot uses one color. Pass `color_by` to choose the feature yourself.
+`auto_color=True` uses SHAP's approximate interaction ranking on the plotted
+sample. The colorbar names the selected companion feature when present.
+Pass `color_by` to choose a feature explicitly.
 
 The deliberately small SHAP budget is a first-run check. Increase explanation
 rows, reference rows, and permutations after checking runtime and repeat stability.
@@ -422,6 +420,12 @@ cap the number of rows calculated or retained in result tables.
 
 ### Display limits for explanation plots
 
+The `ShapResult` plotting methods and report exports use SHAP's renderers.
+PDP, ICE, and ALE use the library's effect plots.
+Importance and beeswarm feature rankings use the report's averaging weights.
+The beeswarm uses SHAP's feature color scale for numeric values and neutral
+dots for categories.
+
 Explanation figures automatically cap isolated extremes outside three
 interquartile ranges from the outer quartiles. Caps apply to the contribution
 axis in SHAP beeswarms and importance charts, both numeric axes in SHAP
@@ -446,8 +450,8 @@ report.pdp(["driver_age", "vehicle_age"]).plot(cap_outliers=False)
 ```
 
 Display caps also apply to figures in directory and Excel exports. Summaries
-and exported data tables use the original values. In a capped beeswarm, visible
-points are packed using their own contribution range.
+and exported data tables use the original values. Beeswarm packing uses bounded
+display values when the contribution axis is capped.
 
 ## Weighted member raw-score diagnostic
 
@@ -687,7 +691,7 @@ figures; callers should close figures they no longer need.
 tables, and any requested one-feature plots. `include_pdp=True` calculates a
 PDP for each report feature. `include_dependence=True` plots the dependence of
 each feature's SHAP contribution on its observed values. Set `auto_color=True`
-to choose coloring features for the SHAP dependence plots. Dependence plots
+to use SHAP's approximate interaction ranking for the coloring feature. Dependence plots
 use one color by default. An ensemble report exports one set for the ensemble's
 combined predictions.
 

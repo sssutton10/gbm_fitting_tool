@@ -108,49 +108,11 @@ def _label_clipped_outliers(ax):
     ax.set_title("Outliers clipped", loc="right", fontsize="small")
 
 
-def _dependence_groups(x, contributions, numeric):
-    rows = np.flatnonzero(np.isfinite(x) & np.isfinite(contributions))
-    rows = rows[np.argsort(x[rows], kind="stable")]
-    ordered = x[rows]
-    boundaries = np.flatnonzero(ordered[1:] != ordered[:-1]) + 1
-    if numeric:
-        group_size = max(8, min(50, len(rows) // 10))
-        # Only start a group at a new value so tied values stay together.
-        buckets = boundaries // group_size
-        boundaries = boundaries[np.diff(buckets, prepend=0) > 0]
-    return np.split(rows, boundaries)
-
-
-def _interaction_score(candidate, contributions, groups, categorical):
-    score = 0.
-    for rows in groups:
-        rows = rows[np.isfinite(candidate[rows])]
-        n = len(rows)
-        if n < 4:
-            continue
-        x = candidate[rows]
-        y = contributions[rows]
-        if np.all(x == x[0]) or np.all(y == y[0]):
-            continue
-        y = y / np.max(np.abs(y))
-        y -= y.mean()
-        total = np.dot(y, y)
-        if categorical:
-            _, codes, counts = np.unique(x, return_inverse=True, return_counts=True)
-            predictors = len(counts) - 1
-            if n <= predictors + 1:
-                continue
-            sums = np.bincount(codes, weights=y)
-            r_squared = np.dot(sums, sums / counts) / total
-        else:
-            predictors = 1
-            x = x / np.max(np.abs(x))
-            x -= x.mean()
-            r_squared = np.dot(x, y)**2 / (np.dot(x, x) * total)
-        # Weight by observed pairs. Missing values and unusable groups add no evidence.
-        adjusted = 1 - (1 - min(r_squared, 1.)) * (n - 1) / (n - predictors - 1)
-        score += n * max(adjusted, 0.)
-    return score
+def _clip_plot_text(ax):
+    """Keep SHAP value annotations inside a manually limited plotting area."""
+    for annotation in ax.texts:
+        annotation.set_clip_box(ax.bbox)
+        annotation.set_clip_on(True)
 
 
 @dataclass
@@ -463,20 +425,51 @@ class ShapResult:
             Importance chart built from stored contributions and summary weights.
         """
         import matplotlib.pyplot as plt
+        import shap
 
         limits = _validate_axis_limits(xlim, "xlim")
-        table = self.summary(groups).head(top_n).reverse()
+        table = self.summary(groups).head(top_n)
+        values = table["mean_abs_contribution"].to_numpy()
         fig, ax = plt.subplots(figsize=(8, max(4, table.height * .3)))
-        ax.barh(table["feature"], table["mean_abs_contribution"])
+        if table.height:
+            explanation = shap.Explanation(values=values, feature_names=table["feature"].to_list())
+            shap.plots.bar(explanation, max_display=table.height, show_data=False, show=False)
         if cap_outliers and limits is None:
-            limits = _outlier_limits(table["mean_abs_contribution"], include_zero=True)
+            limits = _outlier_limits(values, include_zero=True)
             if limits is not None:
                 limits[0] = 0.
                 _label_clipped_outliers(ax)
         _set_plot_limits(ax, limits)
+        if limits is not None and limits != [None, None]:
+            _clip_plot_text(ax)
         ax.set_xlabel(f"Mean absolute SHAP contribution ({self.settings['units']})")
         self._label_plot(ax)
         return _save(fig, output_path)
+
+    def _plot_data(self, names):
+        """Encode categorical values for SHAP and retain readable display labels."""
+        numeric_data, display_data = [], []
+        metadata = self.settings.get("feature_metadata", {})
+        for name in names:
+            feature = self.samples[name]
+            kind = metadata.get(name, {}).get("kind")
+            if feature.dtype.is_numeric() and kind != "categorical":
+                values = feature.cast(pl.Float64).to_numpy().copy()
+                values[~np.isfinite(values)] = np.nan
+                display = values.astype(object)
+                if not np.isfinite(values).any():
+                    values[:] = 0.
+                    display[:] = "missing"
+            else:
+                labels = feature.cast(pl.String)
+                if feature.dtype.is_float():
+                    labels = labels.set(~feature.is_finite(), None)
+                labels = labels.fill_null("missing")
+                values = labels.rank("dense").to_numpy().astype(float) - 1
+                display = labels.to_numpy()
+            numeric_data.append(values)
+            display_data.append(display)
+        return np.column_stack(numeric_data), np.column_stack(display_data)
 
     def plot_beeswarm(self, top_n=20, output_path=None, *, xlim=None, cap_outliers=True):
         """Plot per-row SHAP contributions colored by feature values.
@@ -492,7 +485,8 @@ class ShapResult:
             None returns the figure without saving.
         xlim : pair of float or None, optional
             Displayed bounds for signed contributions. Use None for either
-            bound to keep that end automatic. Point packing uses visible values.
+            bound to keep that end automatic. Off-screen points are bounded
+            for packing.
         cap_outliers : bool, default=True
             Clip extreme contributions when xlim is omitted.
 
@@ -500,57 +494,35 @@ class ShapResult:
         -------
         matplotlib.figure.Figure
             Beeswarm of stored contributions with a relative color scale for
-            each feature. Categories use ordered display codes for coloring.
+            each numeric feature. SHAP uses a neutral color for categories.
         """
         import matplotlib.pyplot as plt
-        from matplotlib.cm import ScalarMappable
-        from matplotlib.colors import Normalize
+        import shap
 
         limits = _validate_axis_limits(xlim, "xlim")
-        names = self.summary().head(top_n)["feature"].to_list()[::-1]
-        values_by_feature = [
-            self.contributions.filter(pl.col("feature") == name).group_by("row").agg(
-                pl.col("contribution").mean()).sort("row")["contribution"].to_numpy()
-            for name in names
-        ]
+        names = self.summary().head(top_n)["feature"].to_list()
         fig, ax = plt.subplots(figsize=(8, max(4, len(names) * .35)))
-        if cap_outliers and limits is None and values_by_feature:
-            limits = _outlier_limits(np.concatenate(values_by_feature), include_zero=True)
-            if limits is not None:
-                _label_clipped_outliers(ax)
-        cmap = "coolwarm"
-        alpha = .65
-        for index, (name, values) in enumerate(zip(names, values_by_feature)):
-            color = self.samples[name]
-            if color.dtype.is_numeric() and self.settings["feature_metadata"][name]["kind"] == "numeric":
-                colors = color.cast(pl.Float64).to_numpy().copy()
-                colors[~np.isfinite(colors)] = np.nan
-            else:
-                colors = color.cast(pl.String).fill_null("missing").rank("dense").to_numpy()
-            # Keep off-screen outliers out of the bins used to pack visible points.
-            visible = np.arange(len(values))
+        if names:
+            averaged = self.contributions.filter(pl.col("feature").is_in(names)).group_by(
+                "row", "feature"
+            ).agg(pl.col("contribution").mean())
+            values = (averaged.pivot(on="feature", index="row", values="contribution")
+                      .sort("row").select(names).to_numpy())
+            _, display = self._plot_data(names)
+            if cap_outliers and limits is None:
+                limits = _outlier_limits(values, include_zero=True)
+                if limits is not None:
+                    _label_clipped_outliers(ax)
             if limits is not None:
                 lower, upper = limits
-                visible = np.flatnonzero((values >= (-np.inf if lower is None else lower)) &
-                                         (values <= (np.inf if upper is None else upper)))
-            offsets = np.zeros(len(values))
-            if visible.size:
-                shown = values[visible]
-                width = np.ptp(shown)
-                bins = np.floor((shown - shown.min()) / (width if width else 1) * 40).astype(int)
-                for cell in np.unique(bins):
-                    positions = visible[bins == cell]
-                    steps = np.arange(len(positions))
-                    offsets[positions] = np.where(steps % 2, -(steps + 1) // 2, steps // 2)
-            offsets *= .3 / max(1, np.abs(offsets).max())
-            ax.scatter(values, index + offsets, c=colors, cmap=cmap, s=12, alpha=alpha, plotnonfinite=True)
-        if names:
-            color_scale = ScalarMappable(norm=Normalize(0, 1), cmap=cmap)
-            colorbar = fig.colorbar(color_scale, ax=ax, alpha=alpha,
-                                    label="Feature value or level (per feature)")
-            colorbar.set_ticks([0, 1], labels=["Low", "High"])
-        ax.set_yticks(range(len(names)), names)
-        ax.axvline(0, color="gray", linewidth=.7)
+                # Bound invisible points in the plotting copy so extreme values
+                # cannot compress SHAP's horizontal bins.
+                lower = -np.inf if lower is None else np.nextafter(lower, -np.inf)
+                upper = np.inf if upper is None else np.nextafter(upper, np.inf)
+                values = np.clip(values, lower, upper)
+            explanation = shap.Explanation(values=values, data=display, feature_names=names)
+            shap.plots.beeswarm(explanation, max_display=len(names), order=np.arange(len(names)),
+                                show=False)
         _set_plot_limits(ax, limits)
         ax.set_xlabel(f"SHAP contribution ({self.settings['units']})")
         self._label_plot(ax)
@@ -584,54 +556,33 @@ class ShapResult:
             Waterfall with baseline and final prediction on the stored scale.
         """
         import matplotlib.pyplot as plt
+        import shap
 
         limits = _validate_axis_limits(xlim, "xlim")
-        table = self.contributions.filter((pl.col("row") == row) & (pl.col("repeat") == repeat))
-        pred = self.predictions.filter((pl.col("row") == row) & (pl.col("repeat") == repeat))
+        selected = (pl.col("row") == row) & (pl.col("repeat") == repeat)
+        table = self.contributions.filter(selected)
+        pred = self.predictions.filter(selected)
         if pred.height != 1:
             raise ValueError("Unknown row/repeat")
-        base = pred["base_value"][0]
-        table = table.sort(pl.col("contribution").abs(), descending=True)
-        values = table["contribution"].to_numpy()
+        if top_n is not None and top_n < 1:
+            raise ValueError("top_n must be positive")
         labels = table["feature"].to_list()
-        if top_n is not None and len(values) > top_n:
-            if top_n < 1:
-                raise ValueError("top_n must be positive")
-            labels = labels[:top_n] + [f"Other {len(values) - top_n} features"]
-            values = np.r_[values[:top_n], values[top_n:].sum()]
-        starts = base + np.r_[0, np.cumsum(values)[:-1]]
-        fig, ax = plt.subplots(figsize=(9, max(4, len(labels) * .3)))
-        ax.barh(labels, values, left=starts, color=np.where(values >= 0, "tomato", "steelblue"))
-        ax.axvline(base, color="gray", linestyle="--", label=f"Reference {base:.5g}")
-        final = pred["prediction"][0]
-        ax.axvline(final, color="black", label=f"{self.settings.get('score_label', 'Prediction')} {final:.5g}")
+        sample = self.samples.select(labels).row(row)
+        display = np.asarray(["missing" if value is None else value for value in sample], dtype=object)
+        explanation = shap.Explanation(values=table["contribution"].to_numpy(),
+                                       base_values=pred["base_value"][0],
+                                       data=display, feature_names=labels)
+        fig, ax = plt.subplots()
+        max_display = len(labels) if top_n is None else min(len(labels), top_n + 1)
+        shap.plots.waterfall(explanation, max_display=max_display, show=False)
         _set_plot_limits(ax, limits)
+        if limits is not None and limits != [None, None]:
+            _clip_plot_text(ax)
+            for other in fig.axes[1:]:
+                other.set_xlim(ax.get_xlim())
         ax.set_xlabel(self.settings["units"])
         self._label_plot(ax)
-        ax.legend()
         return _save(fig, output_path)
-
-    def _dependence_color(self, feature, x_values, contributions, numeric):
-        groups = _dependence_groups(np.asarray(x_values), contributions, numeric)
-        metadata = self.settings["feature_metadata"]
-        best_score = 0.
-        color_by, color = None, None
-        for name in self.samples.columns:
-            if name == feature:
-                continue
-            series = self.samples[name]
-            categorical = (metadata.get(name, {}).get("kind") == "categorical"
-                           or not series.dtype.is_numeric())
-            if categorical:
-                if series.dtype.is_float():
-                    series = series.set(~series.is_finite(), None)
-                series = series.cast(pl.String).rank("dense")
-            candidate = series.cast(pl.Float64).to_numpy()
-            score = _interaction_score(candidate, contributions, groups, categorical)
-            if score > best_score:
-                best_score = score
-                color_by, color = name, candidate
-        return color_by, color
 
     def plot_dependence(self, feature, color_by=None, output_path=None, *, auto_color=False,
                         xlim=None, ylim=None, cap_outliers=True):
@@ -651,10 +602,8 @@ class ShapResult:
             Image file to save; suffix selects format. Parent must exist.
             None returns the figure without saving.
         auto_color : bool, default=False
-            With ``color_by=None``, select the other feature most associated
-            with SHAP contributions within groups of similar plotted values.
-            This exploratory ranking uses the plotted sample. If no candidate
-            scores above zero, use a single color.
+            With ``color_by=None``, use SHAP's automatic interaction ranking
+            to select a feature for coloring.
         xlim : pair of float or None, optional
             Displayed feature bounds for a numeric feature.
         ylim : pair of float or None, optional
@@ -671,6 +620,7 @@ class ShapResult:
             labels and a color bar where applicable.
         """
         import matplotlib.pyplot as plt
+        import shap
 
         x_limits = _validate_axis_limits(xlim, "xlim")
         y_limits = _validate_axis_limits(ylim, "ylim")
@@ -679,42 +629,38 @@ class ShapResult:
         if not values.height:
             raise ValueError(f"Unknown feature {feature}")
         contributions = values["contribution"].to_numpy()
-        x = self.samples[feature]
-        numeric = self.settings["feature_metadata"][feature]["kind"] == "numeric"
-        if numeric:
-            x_values = x.to_numpy()
-            labels = None
-        else:
-            if x_limits is not None:
-                raise ValueError("xlim requires a numeric feature")
-            levels = x.cast(pl.String).fill_null("missing")
-            labels = levels.unique(maintain_order=True).to_list()
-            codes = {label: index for index, label in enumerate(labels)}
-            x_values = [codes[level] for level in levels]
-        color = None
-        selected_automatically = auto_color and color_by is None
-        cmap = None
-        if color_by:
-            series = self.samples[color_by]
-            color = series.to_numpy() if series.dtype.is_numeric() else series.cast(pl.String).fill_null("missing").rank("dense").to_numpy()
-            cmap = "viridis"
-        elif selected_automatically:
-            color_by, color = self._dependence_color(feature, x_values, contributions, numeric)
-            if color is not None:
-                cmap = plt.get_cmap("viridis").with_extremes(bad="gray")
+        numeric = (self.samples.schema[feature].is_numeric()
+                   and self.settings.get("feature_metadata", {}).get(feature, {}).get("kind") != "categorical")
+        if not numeric and x_limits is not None:
+            raise ValueError("xlim requires a numeric feature")
+        if color_by is not None and color_by not in self.samples.columns:
+            raise ValueError(f"Unknown color feature {color_by}")
+        names = [feature]
+        if color_by is not None and color_by != feature:
+            names.append(color_by)
+        elif auto_color and color_by is None:
+            names = self.samples.columns
+        data, display = self._plot_data(names)
+        primary = names.index(feature)
+        # The dependence renderer needs companion feature values for coloring.
+        # It only reads the primary column of the contribution matrix.
+        plot_values = np.zeros_like(data)
+        plot_values[:, primary] = contributions
+        interaction = None
+        if color_by is not None:
+            interaction = names.index(color_by)
+        elif auto_color and any(np.unique(column[np.isfinite(column)]).size > 1
+                                for index, column in enumerate(data.T) if index != primary):
+            interaction = "auto"
         fig, ax = plt.subplots(figsize=(8, 5))
-        dots = ax.scatter(x_values, contributions, c=color, cmap=cmap, plotnonfinite=selected_automatically)
-        if color is not None:
-            fig.colorbar(dots, ax=ax, label=color_by + " (category codes where applicable)")
-        if labels is not None:
-            ax.set_xticks(range(len(labels)), labels, rotation=45, ha="right")
-        x_cap = _outlier_limits(x_values) if cap_outliers and numeric and x_limits is None else None
+        shap.dependence_plot(primary, plot_values, data, feature_names=names, display_features=display,
+                             interaction_index=interaction, ax=ax, show=False)
+        x_cap = _outlier_limits(data[:, primary]) if cap_outliers and numeric and x_limits is None else None
         y_cap = _outlier_limits(contributions, include_zero=True) if cap_outliers and y_limits is None else None
         _set_plot_limits(ax, x_cap if x_limits is None else x_limits)
         _set_plot_limits(ax, y_cap if y_limits is None else y_limits, vertical=True)
         if x_cap is not None or y_cap is not None:
             _label_clipped_outliers(ax)
-        ax.set_xlabel(feature)
         ax.set_ylabel(f"SHAP contribution ({self.settings['units']})")
         self._label_plot(ax)
         return _save(fig, output_path)
@@ -738,7 +684,7 @@ class ShapResult:
         include_dependence : bool, default=False
             Include an individual SHAP dependence plot for every feature.
         auto_color : bool, default=False
-            Automatically choose a coloring feature for each dependence plot.
+            Use SHAP's approximate interaction ranking to color dependence plots.
 
         Returns
         -------

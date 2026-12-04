@@ -409,13 +409,12 @@ def test_weighting_groups_repeats_segments_exports_and_plots(tmp_path):
     assert result.segment_summary(["a", "b"] * 8).height == 4
     result.export(tmp_path / "shap")
     beeswarm = result.plot_beeswarm()
-    assert beeswarm.axes[1].get_ylabel() == "Feature value or level (per feature)"
+    assert beeswarm.axes[1].get_ylabel() == "Feature value"
     result.plot_waterfall(output_path=tmp_path / "waterfall.svg")
-    automatic = result.plot_dependence("x", auto_color=True)
-    assert automatic.axes[1].get_ylabel().startswith("z ")
+    result.plot_dependence("x", auto_color=True)
     assert len(result.plot_dependence("x").axes) == 1
-    manual = result.plot_dependence("x", "x", tmp_path / "dependence.png", auto_color=True)
-    assert manual.axes[1].get_ylabel().startswith("x ")
+    manual = result.plot_dependence("z", "x", tmp_path / "dependence.png", auto_color=True)
+    assert manual.axes[1].get_ylabel() == "x"
     assert (tmp_path / "dependence.png").stat().st_size > 0
     report.pdp(["x", "z"], grid_size=3).export(tmp_path / "pdp")
     report.ice("x", grid_size=3, centered=True).export(tmp_path / "ice")
@@ -425,7 +424,45 @@ def test_weighting_groups_repeats_segments_exports_and_plots(tmp_path):
     plt.close("all")
 
 
+def test_shap_renderers_receive_weighted_and_row_specific_values(monkeypatch):
+    shap = pytest.importorskip("shap")
+    import matplotlib.pyplot as plt
+
+    contributions = pl.DataFrame({"feature": ["x", "region"] * 4,
+                                  "row": [0, 0, 1, 1] * 2, "repeat": [0] * 4 + [1] * 4,
+                                  "contribution": [1., 4., -90., 4., 3., 4., 90., 4.]})
+    predictions = pl.DataFrame({"row": [0, 1] * 2, "repeat": [0, 0, 1, 1],
+                                 "base_value": [0., 1., 5., 7.]})
+    samples = pl.DataFrame({"x": [1., 2.], "region": [None, "B"]})
+    result = ShapResult(contributions, predictions, samples,
+                        {"units": "response", "feature_metadata": {"region": {"kind": "categorical"}}},
+                        np.array([9., 1.]))
+    rendered = {}
+
+    def capture(render):
+        def call(explanation, **kwargs):
+            rendered[render.__name__] = explanation
+            return render(explanation, **kwargs)
+        return call
+
+    for name in ("bar", "beeswarm", "waterfall"):
+        monkeypatch.setattr(shap.plots, name, capture(getattr(shap.plots, name)))
+    figures = [result.plot_importance(), result.plot_beeswarm(), result.plot_waterfall(row=0, repeat=1)]
+    try:
+        assert list(rendered["bar"].feature_names) == ["x", "region"]
+        np.testing.assert_allclose(rendered["bar"].values, [10.8, 4.])
+        assert list(rendered["beeswarm"].feature_names) == ["x", "region"]
+        np.testing.assert_allclose(rendered["beeswarm"].values, [[2., 4.], [0., 4.]])
+        assert rendered["beeswarm"].data[0, 1] == "missing"
+        assert rendered["waterfall"].base_values == 5.
+        np.testing.assert_allclose(rendered["waterfall"].values, [3., 4.])
+    finally:
+        for figure in figures:
+            plt.close(figure)
+
+
 def test_shap_plot_limits_preserve_outliers_in_stored_values(tmp_path):
+    pytest.importorskip("shap")
     import matplotlib.pyplot as plt
 
     contributions = pl.DataFrame({"feature": ["x"] * 4, "row": range(4), "repeat": [0] * 4,
@@ -443,23 +480,21 @@ def test_shap_plot_limits_preserve_outliers_in_stored_values(tmp_path):
     assert 1 < automatic.axes[0].get_ylim()[1] < 10
     assert capped.axes[0].get_ylim()[1] == 2
     assert -2 < capped.axes[0].get_ylim()[0] <= -1
-    np.testing.assert_allclose(capped.axes[0].collections[0].get_offsets()[:, 1], contributions["contribution"])
+    np.testing.assert_allclose(np.sort(capped.axes[0].collections[0].get_offsets()[:, 1]),
+                               contributions["contribution"])
     assert (tmp_path / "capped.svg").is_file()
 
     automatic_swarm = result.plot_beeswarm()
     assert 1 < automatic_swarm.axes[0].get_xlim()[1] < 10
-    np.testing.assert_allclose(automatic_swarm.axes[0].collections[0].get_offsets()[:, 0],
-                               contributions["contribution"])
     swarm = result.plot_beeswarm(xlim=(-2, 2))
     assert swarm.axes[0].get_xlim() == (-2, 2)
-    np.testing.assert_allclose(swarm.axes[0].collections[0].get_offsets()[:, 0], contributions["contribution"])
-    np.testing.assert_allclose(swarm.axes[0].collections[0].get_offsets()[:, 1], 0)
+    offsets = np.concatenate([points.get_offsets()[:, 0] for points in swarm.axes[0].collections])
+    np.testing.assert_allclose(np.sort(offsets), [-1., 0., 1., 2.])
     importance = result.plot_importance(xlim=(0, 2))
     assert importance.axes[0].get_xlim() == (0, 2)
-    assert importance.axes[0].patches[0].get_width() == 250.5
+    assert result.summary()["mean_abs_contribution"][0] == 250.5
     waterfall = result.plot_waterfall(row=3, xlim=(0, 5))
-    assert waterfall.axes[0].get_xlim() == (0, 5)
-    assert waterfall.axes[0].patches[0].get_width() == 1000
+    assert all(axis.get_xlim() == (0, 5) for axis in waterfall.axes)
     assert result.contributions.equals(contributions)
     for fig in (full, automatic, capped, automatic_swarm, swarm, importance, waterfall):
         plt.close(fig)
@@ -470,6 +505,7 @@ def test_shap_plot_limits_preserve_outliers_in_stored_values(tmp_path):
 
 
 def test_shap_importance_caps_extreme_bar_with_zero_origin():
+    pytest.importorskip("shap")
     import matplotlib.pyplot as plt
 
     features = ["a", "b", "c", "d"]
@@ -482,12 +518,13 @@ def test_shap_importance_caps_extreme_bar_with_zero_origin():
         ax = figure.axes[0]
         assert ax.get_xlim()[0] == 0
         assert 3 < ax.get_xlim()[1] < 10
-        assert ax.patches[-1].get_width() == 1000
+        assert ax.get_title(loc="right") == "Outliers clipped"
     finally:
         plt.close(figure)
 
 
 def test_shap_beeswarm_keeps_sparse_effects_visible():
+    pytest.importorskip("shap")
     import matplotlib.pyplot as plt
 
     values = [0.] * 16 + [-2., -2., -2., -1000.]
@@ -655,8 +692,8 @@ def test_report_export_propagates_pdp_cancellation(tmp_path, excel):
 
 
 @pytest.mark.parametrize("categorical", [False, True])
-def test_dependence_auto_color_uses_within_group_variation(categorical):
-    import matplotlib.colors as mcolors
+def test_dependence_uses_shap_auto_color_and_readable_labels(categorical, monkeypatch):
+    shap = pytest.importorskip("shap")
     import matplotlib.pyplot as plt
 
     group = np.repeat(np.arange(4), 12)
@@ -687,13 +724,21 @@ def test_dependence_auto_color_uses_within_group_variation(categorical):
             metadata[name]["kind"] = "categorical"
     settings = {"units": "response", "feature_metadata": metadata}
     result = ShapResult(contributions, pl.DataFrame(), samples, settings, np.ones(len(group)))
+    requested_interactions = []
+    render = shap.dependence_plot
+
+    def capture(*args, **kwargs):
+        requested_interactions.append(kwargs["interaction_index"])
+        np.testing.assert_allclose(args[1][:, args[0]], response)
+        return render(*args, **kwargs)
+
+    monkeypatch.setattr(shap, "dependence_plot", capture)
     figure = result.plot_dependence("primary", auto_color=True)
     try:
-        assert figure.axes[1].get_ylabel().startswith("signal ")
         figure.canvas.draw()
-        dots = figure.axes[0].collections[0]
-        np.testing.assert_allclose(dots.get_offsets()[:, 1], response)
-        np.testing.assert_allclose(dots.get_facecolors()[np.flatnonzero(order == 0)[0]], mcolors.to_rgba("gray"))
+        if categorical:
+            assert {label.get_text() for label in figure.axes[0].get_xticklabels()} == set(primary)
+        assert requested_interactions == ["auto"]
     finally:
         plt.close(figure)
 
@@ -704,6 +749,7 @@ def test_dependence_auto_color_uses_within_group_variation(categorical):
             assert len(fallback.axes) == 1
         finally:
             plt.close(fallback)
+    assert requested_interactions[1:] == [None, None]
 
 
 def test_optional_dependency_validation_cancellation_and_sampling(monkeypatch):

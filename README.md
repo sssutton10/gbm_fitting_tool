@@ -387,10 +387,13 @@ separate member results.
 machine; None preserves backend defaults. This is an inference-only setting,
 not a worker count or a process-wide limit on preprocessing pools.
 
-Explanation plots automatically cap extreme values on applicable axes and
-heatmap color scales. Pass `cap_outliers=False` to see the full range, or use
-explicit bounds such as `ylim=(-0.05, 0.05)` on `plot_dependence()`. Summaries
-and exported tables retain the original values.
+SHAP renders the importance, beeswarm, waterfall, and dependence charts,
+including report exports. `auto_color=True` uses SHAP's approximate
+interaction ranking on dependence plots. Explanation plots automatically cap
+extreme values on applicable axes and heatmap color scales. Pass
+`cap_outliers=False` to see the full range, or set explicit bounds such as
+`ylim=(-0.05, 0.05)` on `plot_dependence()`. Summaries and exported tables
+retain the original values.
 
 For a single Excel workbook with aggregate SHAP charts, one-variable PDPs,
 and optional automatically colored SHAP dependence charts, use

@@ -221,6 +221,7 @@ src/ins_gbm/
         noise.py
     explanation/
         __init__.py
+        _tree_shap.py
         adapter.py
         cached.py
         report.py
@@ -1535,9 +1536,9 @@ Every result checks reference plus contributions against its selected-scale
 prediction. Two-variable PDP shows a joint response surface; two-variable numeric
 ALE removes lower-order effects. Nominal categorical ALE is unsupported.
 
-`weighted.py` supplies the native input conversion, link reconstruction checks,
-and response rescaling used by both tree-path diagnostics. It combines signed
-native LightGBM/XGBoost/CatBoost SHAP values and
+`_tree_shap.py` centralizes TreeExplainer construction, native input conversion,
+link reconstruction checks, and response rescaling. `weighted.py` combines
+signed native LightGBM/XGBoost/CatBoost SHAP values and
 baselines using fixed blend weights, with zero for absent coordinates. One-hot
 columns are display-grouped, and components stay member-qualified even when names
 match across fitted bases. The default target is the weighted sum of context-free
@@ -1557,7 +1558,8 @@ callbacks honor this inference override; legacy callbacks keep their fitted
 verification policy and disclose it in member metadata. Preprocessing pools
 remain independent. This differs from ensemble fitting's worker-level threading.
 
-`explanation/results.py` provides Polars tables, summaries, and plots.
+`explanation/results.py` provides Polars tables, summaries, and SHAP-rendered
+attribution plots.
 `explanation/export.py` writes SHAP results and optional per-feature charts to
 a folder or one Excel workbook. `ExplanationReport.export()` can compute
 one-variable PDPs for every feature and use either a newly computed or stored

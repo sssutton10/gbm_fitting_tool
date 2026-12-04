@@ -596,8 +596,9 @@ report.export(
 ```
 
 Use the `excel` extra for the workbook or pass a directory for CSV tables,
-JSON settings, and PNG/SVG figures. Auto-color selects a coloring feature for
-each SHAP dependence plot. The PDP curves show average ensemble predictions.
+JSON settings, and PNG/SVG figures. SHAP renders the attribution charts and
+uses its approximate interaction ranking for dependence plots when
+`auto_color=True`. The PDP curves show average ensemble predictions.
 See the [report export guide](explanations.md#export-a-report-with-per-feature-plots).
 
 | Scale | Final quantity explained |

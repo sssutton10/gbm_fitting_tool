@@ -12,6 +12,7 @@ import polars as pl
 from ins_gbm.preprocessing.encoder import _NUMERIC_FILL
 from ins_gbm.progress import PipelineCancelled, ProgressEvent
 
+from ._tree_shap import _rescale_to_response, _tree_explainer, _verified_link_shap
 from .adapter import PredictionAdapter
 from .results import EffectResult, ShapResult, _validate_axis_limits
 
@@ -536,8 +537,8 @@ class ExplanationReport:
         embedded plots (requires the ``excel`` extra). Row-level SHAP contributions
         and predictions are available in the folder export. ``include_pdp``
         calculates one PDP per report feature using ``pdp_kwargs``.
-        ``include_dependence`` adds a SHAP
-        dependence plot per explained feature, with optional ``auto_color``.
+        ``include_dependence`` adds a SHAP dependence plot per explained feature.
+        Set ``auto_color=True`` to use SHAP's approximate interaction ranking.
         Ensemble PDPs and default SHAP use the ensemble's combined predictions.
 
         ``shap_kwargs`` are passed to ``shap()``. Alternatively, pass a stored
@@ -918,8 +919,6 @@ class ExplanationReport:
     def _tree_path(self, shap, indices):
         from ins_gbm.data.model_data import slice_model_data
 
-        from .weighted import _rescale_to_response, _verified_link_shap
-
         member = self.adapter.members[0]
         pipeline = member.pipeline
         fitted = pipeline.fitted_model
@@ -928,9 +927,7 @@ class ExplanationReport:
             prepared = slice_model_data(pipeline._prepare_data(self.data), indices)
         else:
             prepared = pipeline._prepare_data(slice_model_data(self.data, indices))
-        explainer = shap.TreeExplainer(fitted.model, model_output="raw",
-                                       feature_perturbation="tree_path_dependent",
-                                       feature_names=fitted.feature_names)
+        explainer = _tree_explainer(shap, fitted.model, feature_names=fitted.feature_names)
         coordinate_indices = [self.adapter.names.index(member.columns[name][0]) for name in fitted.feature_names]
         contributions = np.zeros((prepared.n_rows, len(self.adapter.names)))
         baselines, predictions = np.empty(prepared.n_rows), np.empty(prepared.n_rows)
@@ -1046,8 +1043,7 @@ class ExplanationReport:
             factor = np.ones(len(indices))
         else:
             raise ValueError(f"Unsupported native framework {fitted.framework}")
-        explainer = shap.TreeExplainer(fitted.model, data=background.to_numpy().astype(np.float32),
-                                       feature_perturbation="interventional", model_output="raw")
+        explainer = _tree_explainer(shap, fitted.model, background=background.to_numpy().astype(np.float32))
         explanation = explainer(combined.astype(np.float32), check_additivity=True)
         all_values = np.asarray(explanation.values)
         if all_values.shape != combined.shape:

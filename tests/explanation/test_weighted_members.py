@@ -257,7 +257,7 @@ def test_response_rescales_each_member_before_weighting():
 
 
 def test_response_rescaling_preserves_cancelling_and_small_signed_effects():
-    from ins_gbm.explanation.weighted import _rescale_to_response
+    from ins_gbm.explanation._tree_shap import _rescale_to_response
 
     values = np.array([[.5, -.5], [.5, -.5 + 1e-12], [.5, -.5 - 1e-12]])
     difference = values.sum(axis=1)
