@@ -3,6 +3,7 @@
 from itertools import product
 from inspect import signature
 from collections.abc import Mapping
+from functools import partial
 from time import perf_counter
 
 import numpy as np
@@ -523,6 +524,9 @@ class ExplanationReport:
 
         ``shap_kwargs`` are passed to ``shap()``. Alternatively, pass a stored
         ``shap_result`` from this report, such as a weighted member diagnostic.
+        Individual plot and PDP calculation errors are printed to stderr. The
+        remaining items are exported. Cancellation and required output failures
+        raise an exception.
         """
         from .export import export_explanations
 
@@ -537,8 +541,10 @@ class ExplanationReport:
             features = self.feature_names
             if set(grids) - set(features):
                 raise ValueError("Grid keys must name report features")
-            pdps = (self.pdp(feature, grids={feature: grids[feature]} if feature in grids else None,
-                             **options) for feature in features)
+            signature(self._pdp_ice).bind(None, method="pdp", **options)
+            pdps = ((feature, partial(self.pdp, feature,
+                                     grids={feature: grids[feature]} if feature in grids else None, **options))
+                    for feature in features)
         if shap_result is None:
             shap_result = self.shap(**(shap_kwargs or {}))
         export_explanations(shap_result, destination, include_dependence=include_dependence,

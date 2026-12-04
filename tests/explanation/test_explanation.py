@@ -474,6 +474,95 @@ def test_report_excel_export_bundles_tables_and_figures(tmp_path):
         ]
 
 
+@pytest.mark.parametrize("excel", [False, True])
+def test_report_export_continues_after_plot_and_feature_failures(tmp_path, monkeypatch, capsys, excel):
+    from xml.etree import ElementTree
+    from zipfile import ZipFile
+
+    import matplotlib.pyplot as plt
+
+    if excel:
+        pytest.importorskip("xlsxwriter")
+    data = population()
+    report = analytic(data, lambda f: 2 + f["x"].to_numpy() + f["z"].to_numpy()).explain(data, background=data)
+    result = report.shap(engine="permutation", max_samples=3, n_permutations=1)
+    original_pdp = report.pdp
+    original_dependence = result.plot_dependence
+
+    def calculate_pdp(feature, **kwargs):
+        if feature == "x":
+            raise ValueError("no usable grid")
+        return original_pdp(feature, **kwargs)
+
+    def plot_dependence(feature, **kwargs):
+        if feature == "x":
+            plt.figure()
+            raise RuntimeError("cannot draw points")
+        return original_dependence(feature, **kwargs)
+
+    monkeypatch.setattr(report, "pdp", calculate_pdp)
+    monkeypatch.setattr(result, "plot_dependence", plot_dependence)
+    destination = tmp_path / ("bundle.xlsx" if excel else "bundle")
+    figures = plt.get_fignums()
+    report.export(destination, shap_result=result, include_pdp=True, include_dependence=True)
+    assert plt.get_fignums() == figures
+    errors = capsys.readouterr().err
+    assert "SHAP dependence: x: RuntimeError: cannot draw points" in errors
+    assert "PDP calculation for 'x': ValueError: no usable grid" in errors
+    if excel:
+        with ZipFile(destination) as workbook:
+            drawings = ElementTree.fromstring(workbook.read("xl/drawings/drawing1.xml"))
+            assert [image.attrib["descr"] for image in drawings.findall(".//{*}cNvPr")] == [
+                "SHAP importance", "SHAP beeswarm", "SHAP dependence: z", "PDP: z",
+            ]
+    else:
+        assert (destination / "contributions.csv").is_file()
+        assert not (destination / "dependence" / "001_x.png").exists()
+        assert (destination / "dependence" / "002_z.png").is_file()
+        assert not (destination / "pdp" / "001_x").exists()
+        assert (destination / "pdp" / "002_z" / "effect.png").is_file()
+
+
+def test_effect_export_keeps_tables_and_other_formats_after_save_failure(tmp_path, monkeypatch, capsys):
+    from pathlib import Path
+
+    from matplotlib.figure import Figure
+
+    data = population()
+    pdp = analytic(data, lambda f: 1 + f["x"].to_numpy()).explain(data).pdp("x")
+    savefig = Figure.savefig
+
+    def save(figure, path, **kwargs):
+        if Path(path).suffix == ".png":
+            Path(path).write_bytes(b"incomplete")
+            raise ValueError("PNG encoding error")
+        return savefig(figure, path, **kwargs)
+
+    monkeypatch.setattr(Figure, "savefig", save)
+    pdp.export(tmp_path)
+    assert "PDP: x (PNG): ValueError: PNG encoding error" in capsys.readouterr().err
+    assert (tmp_path / "effects.csv").is_file()
+    assert (tmp_path / "effect.svg").is_file()
+    assert not (tmp_path / "effect.png").exists()
+
+
+@pytest.mark.parametrize("excel", [False, True])
+def test_report_export_propagates_pdp_cancellation(tmp_path, excel):
+    if excel:
+        pytest.importorskip("xlsxwriter")
+    data = population()
+    report = analytic(data, lambda f: 1 + f["x"].to_numpy()).explain(data, background=data)
+    result = report.shap(engine="permutation", max_samples=2, n_permutations=1)
+    report.should_stop = lambda: True
+    destination = tmp_path / "bundle.xlsx" if excel else tmp_path
+    if excel:
+        destination.write_bytes(b"previous workbook")
+    with pytest.raises(PipelineCancelled):
+        report.export(destination, shap_result=result, include_pdp=True)
+    if excel:
+        assert destination.read_bytes() == b"previous workbook"
+
+
 @pytest.mark.parametrize("categorical", [False, True])
 def test_dependence_auto_color_uses_within_group_variation(categorical):
     import matplotlib.colors as mcolors

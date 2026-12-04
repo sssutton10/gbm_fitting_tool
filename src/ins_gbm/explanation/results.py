@@ -240,18 +240,20 @@ class EffectResult:
             Destination directory, created with parents if needed. Writes
             effects.csv, support.csv, settings.json, effect.png, and effect.svg.
             Existing files with these names are overwritten.
+            Plot errors are printed to stderr. Tables and settings are written
+            before the figures are attempted.
 
         Returns
         -------
         None
         """
-        import matplotlib.pyplot as plt
+        from .export import _save_plot
 
         _metadata(directory, self.settings)
         self.table.write_csv(Path(directory) / "effects.csv")
         self.support.write_csv(Path(directory) / "support.csv")
-        for suffix in ("png", "svg"):
-            plt.close(self.plot(Path(directory) / f"effect.{suffix}"))
+        title = f"{self.settings['method'].upper()}: {', '.join(self.settings['features'])}"
+        _save_plot(self.plot, Path(directory) / "effect", title)
 
 
 @dataclass
@@ -640,6 +642,7 @@ class ShapResult:
             SHAP; figures and importance use the stored contributions.
             Use a path ending in ``.xlsx`` to write one workbook with embedded
             figures instead. This requires the ``excel`` extra.
+            Individual plot failures are printed to stderr and export continues.
         include_dependence : bool, default=False
             Include an individual SHAP dependence plot for every feature.
         auto_color : bool, default=False

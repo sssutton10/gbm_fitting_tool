@@ -659,6 +659,13 @@ omitted, `report.export()` calls `shap()` with `shap_kwargs` and needs a backgro
 population. To export just an existing SHAP result and its charts, call
 `importance.export("output/shap.xlsx", include_dependence=True)`.
 
+When an individual plot or PDP calculation fails, export prints the affected
+item and the error to stderr, then continues with the remaining items. A
+plotting error leaves already written tables in place. In folder exports, a
+failed image format still allows the other format to be saved. Cancellation,
+missing dependencies, required table failures, and workbook write failures
+still raise an exception.
+
 | Result | Table contents | Export files |
 | --- | --- | --- |
 | `EffectResult.table` | `value`, optional `value_2`, and `prediction` for PDP/ICE or `effect` for ALE; ICE also has local `row`, `source_row`, and `weight` | `effects.csv` |

@@ -1,13 +1,66 @@
 """Export explanation tables and figures to a directory or Excel workbook."""
 
+from contextlib import contextmanager
+import errno
 from functools import partial
 import json
 import math
 from pathlib import Path
 import re
+import sys
 from tempfile import TemporaryDirectory
 
+from ins_gbm.progress import PipelineCancelled
+
 from .results import _metadata
+
+
+@contextmanager
+def _continue_on_error(item):
+    """Report an item failure while preserving cancellation and resource errors."""
+    try:
+        yield
+    except (PipelineCancelled, ImportError, MemoryError):
+        raise
+    except Exception as exc:
+        if isinstance(exc, OSError) and errno.errorcode.get(exc.errno) in {
+            "EDQUOT", "EIO", "EMFILE", "ENFILE", "ENOMEM", "ENOSPC", "EROFS",
+        }:
+            raise
+        print(f"Explanation export skipped {item}: {type(exc).__name__}: {exc}", file=sys.stderr)
+
+
+@contextmanager
+def _plot_figure(plot):
+    import matplotlib.pyplot as plt
+
+    existing = set(plt.get_fignums())
+    try:
+        yield plot()
+    finally:
+        for number in set(plt.get_fignums()) - existing:
+            plt.close(number)
+
+
+def _save_plot(plot, stem, title):
+    with _continue_on_error(title), _plot_figure(plot) as figure:
+        stem.parent.mkdir(parents=True, exist_ok=True)
+        with TemporaryDirectory(dir=stem.parent) as staging:
+            for suffix in ("png", "svg"):
+                with _continue_on_error(f"{title} ({suffix.upper()})"):
+                    output = stem.parent / f"{stem.name}.{suffix}"
+                    temporary = Path(staging) / output.name
+                    figure.savefig(temporary, dpi=160, bbox_inches="tight")
+                    temporary.replace(output)
+
+
+def _calculate_pdps(pdps):
+    for index, (feature, calculate) in enumerate(pdps, 1):
+        pdp = None
+        with _continue_on_error(f"PDP calculation for {feature!r}"):
+            pdp = calculate()
+        if pdp is not None:
+            yield index, feature, pdp
 
 
 def _shap_charts(result, include_dependence, auto_color):
@@ -25,7 +78,11 @@ def _feature_stem(index, feature):
 
 
 def _shap_tables(result):
-    yield "importance", result.summary()
+    summary = None
+    with _continue_on_error("SHAP importance summary"):
+        summary = result.summary()
+    if summary is not None:
+        yield "importance", summary
     for name in ("contributions", "predictions", "samples"):
         yield name, getattr(result, name)
 
@@ -38,23 +95,14 @@ def export_explanations(result, destination, *, include_dependence, auto_color, 
         _export_workbook(destination, result, charts, pdps)
         return
 
-    import matplotlib.pyplot as plt
-
     _metadata(destination, result.settings)
     for name, table in _shap_tables(result):
         table.write_csv(destination / f"{name}.csv")
-    for stem, _, plot in charts:
-        path = destination / stem
-        path.parent.mkdir(parents=True, exist_ok=True)
-        figure = plot()
-        try:
-            for suffix in ("png", "svg"):
-                figure.savefig(path.parent / f"{path.name}.{suffix}", dpi=160, bbox_inches="tight")
-        finally:
-            plt.close(figure)
-    for index, pdp in enumerate(pdps, 1):
-        feature, = pdp.settings["features"]
-        pdp.export(destination / "pdp" / _feature_stem(index, feature))
+    for stem, title, plot in charts:
+        _save_plot(plot, destination / stem, title)
+    for index, feature, pdp in _calculate_pdps(pdps):
+        with _continue_on_error(f"PDP export for {feature!r}"):
+            pdp.export(destination / "pdp" / _feature_stem(index, feature))
 
 
 class _WorkbookTable:
@@ -106,19 +154,17 @@ def _settings_rows(section, settings):
 
 
 def _insert_chart(sheet, row, title, plot, image_path, heading):
-    import matplotlib.pyplot as plt
-
-    figure = plot()
-    try:
-        width, height = figure.get_size_inches()
-        figure.savefig(image_path, dpi=96)
-    finally:
-        plt.close(figure)
-    scale = min(1., 800 / (width * 96))
-    sheet.write(row, 0, title, heading)
-    sheet.insert_image(row + 1, 0, image_path,
-                       {"x_scale": scale, "y_scale": scale, "description": title})
-    return row + math.ceil(height * 96 * scale / 20) + 3
+    with _continue_on_error(title):
+        with _plot_figure(plot) as figure:
+            width, height = figure.get_size_inches()
+            figure.savefig(image_path, dpi=96)
+        scale = min(1., 800 / (width * 96))
+        if sheet.insert_image(row + 1, 0, image_path,
+                              {"x_scale": scale, "y_scale": scale, "description": title}):
+            raise ValueError("Chart position exceeds Excel's worksheet limits")
+        sheet.write(row, 0, title, heading)
+        return row + math.ceil(height * 96 * scale / 20) + 3
+    return row
 
 
 def _export_workbook(destination, result, charts, pdps):
@@ -146,8 +192,7 @@ def _export_workbook(destination, result, charts, pdps):
             for index, (_, title, plot) in enumerate(charts):
                 row = _insert_chart(chart_sheet, row, title, plot, staging / f"shap_{index}.png", heading)
             effects = support = None
-            for index, pdp in enumerate(pdps):
-                feature, = pdp.settings["features"]
+            for index, feature, pdp in _calculate_pdps(pdps):
                 if effects is None:
                     effects = _WorkbookTable(workbook, "PDP", ["feature", *pdp.table.columns], heading)
                     support = _WorkbookTable(workbook, "PDP support", ["feature", *pdp.support.columns], heading)
