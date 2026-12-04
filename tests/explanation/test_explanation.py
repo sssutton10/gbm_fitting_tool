@@ -415,6 +415,65 @@ def test_shap_plot_limits_preserve_outliers_in_stored_values(tmp_path):
         result.plot_beeswarm(xlim=(None, np.inf))
 
 
+def test_report_export_one_pdp_and_dependence_per_ensemble_feature(tmp_path, monkeypatch):
+    data = population()
+    first = analytic(data, lambda f: 1 + f["x"].to_numpy())
+    second = analytic(data, lambda f: 7 + 3 * f["x"].to_numpy() + f["z"].to_numpy())
+    report = blend([first, second]).explain(data, background=data)
+    original = ShapResult.plot_dependence
+    colors = []
+
+    def plot_dependence(self, feature, **kwargs):
+        colors.append((feature, kwargs["auto_color"]))
+        return original(self, feature, **kwargs)
+
+    monkeypatch.setattr(ShapResult, "plot_dependence", plot_dependence)
+    report.export(tmp_path, include_pdp=True, include_dependence=True, auto_color=True,
+                  shap_kwargs={"engine": "permutation", "max_samples": 4, "n_permutations": 1},
+                  pdp_kwargs={"grids": {"x": [0, 3], "z": [0, 3]}})
+    assert colors == [(feature, True) for feature in report.feature_names]
+    assert (tmp_path / "importance.svg").is_file()
+    assert (tmp_path / "beeswarm.png").is_file()
+    assert sorted(path.name for path in (tmp_path / "pdp").iterdir()) == ["001_x", "002_z"]
+    assert len(list((tmp_path / "dependence").glob("*.png"))) == 2
+    exported = pl.read_csv(tmp_path / "pdp" / "001_x" / "effects.csv")
+    np.testing.assert_allclose(exported["prediction"], [4.75, 10.75])
+
+
+def test_report_excel_export_bundles_tables_and_figures(tmp_path):
+    pytest.importorskip("xlsxwriter")
+    from xml.etree import ElementTree
+    from zipfile import ZipFile
+
+    data = population()
+    data = replace(data.with_features(data.features.with_columns(pl.Series("region", ["east", "=west"] * 8))),
+                   schema=None)
+    report = analytic(data, lambda f: 2 + f["x"].to_numpy() + f["z"].to_numpy()).explain(
+        data, background=data, feature_space="raw")
+    result = report.shap(engine="permutation", max_samples=3, n_permutations=1)
+    path = tmp_path / "bundle.xlsx"
+    report.export(path, shap_result=result, include_pdp=True, include_dependence=True,
+                  pdp_kwargs={"grids": {"x": [0, 3], "z": [0, 3], "region": ["east", "=west"]}})
+    assert list(tmp_path.iterdir()) == [path]
+
+    with ZipFile(path) as workbook:
+        book = ElementTree.fromstring(workbook.read("xl/workbook.xml"))
+        sheets = [sheet.attrib["name"] for sheet in book.findall(".//{*}sheet")]
+        assert sheets == ["Charts", "Importance", "Contributions", "Predictions", "Samples", "Settings", "PDP", "PDP support"]
+        pdp = ElementTree.fromstring(workbook.read("xl/worksheets/sheet7.xml"))
+        assert [cell.text for cell in pdp.findall(".//{*}t")] == [
+            "feature", "value", "prediction", "x", "x", "z", "z", "region", "east", "region", "=west",
+        ]
+        assert not pdp.findall(".//{*}f")
+        predictions = pdp.findall(".//{*}c[@r='C2']/{*}v")
+        assert float(predictions[0].text) == 3.5
+        drawings = ElementTree.fromstring(workbook.read("xl/drawings/drawing1.xml"))
+        assert [image.attrib["descr"] for image in drawings.findall(".//{*}cNvPr")] == [
+            "SHAP importance", "SHAP beeswarm", "SHAP dependence: x", "SHAP dependence: z",
+            "SHAP dependence: region", "PDP: x", "PDP: z", "PDP: region",
+        ]
+
+
 @pytest.mark.parametrize("categorical", [False, True])
 def test_dependence_auto_color_uses_within_group_variation(categorical):
     import matplotlib.colors as mcolors

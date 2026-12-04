@@ -581,6 +581,25 @@ all extras. The general SHAP engine evaluates the final ensemble function;
 all PDP, ICE, and ALE calculations likewise use final combined predictions.
 No member-level explanation extraction is needed.
 
+To bundle the ensemble's aggregate SHAP charts, one-variable PDPs, and SHAP
+dependence plots, reuse `values` from the example above:
+
+```python
+report.export(
+    "output/ensemble_explanations.xlsx",
+    shap_result=values,
+    include_pdp=True,
+    include_dependence=True,
+    auto_color=True,
+    pdp_kwargs={"grid_size": 10},
+)
+```
+
+Use the `excel` extra for the workbook or pass a directory for CSV tables,
+JSON settings, and PNG/SVG figures. Auto-color selects a coloring feature for
+each SHAP dependence plot. The PDP curves show average ensemble predictions.
+See the [report export guide](explanations.md#export-a-report-with-per-feature-plots).
+
 | Scale | Final quantity explained |
 | --- | --- |
 | `response` | Poisson rates without exposure, expected counts with exposure, or Gamma severity |

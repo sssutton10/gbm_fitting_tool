@@ -103,6 +103,10 @@ src/ins_gbm/
   copy; never mutate shared fitted settings. Current verification callbacks
   accept this count; legacy callbacks retain their recorded thread policy.
 - Return `ShapResult`/`EffectResult` with Polars tables and independent exports.
+  `ExplanationReport.export()` bundles aggregate SHAP plots with opt-in
+  per-feature PDPs and SHAP dependence plots. Auto-color applies to dependence
+  plots. Ensemble PDPs use the combined predictor. A `.xlsx` destination
+  embeds the selected charts and tables through the optional `excel` extra.
   Model `.save()` and `EvaluationReport.export()` do not include explanations.
   SHAP imports lazily from the optional `explain` extra; PDP/ICE/ALE use core deps.
 - Relevant checks live in `tests/explanation/`, including reconstruction,

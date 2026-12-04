@@ -578,6 +578,7 @@ PDP/ICE predictions still use all selected rows as the reference population.
 | `report.inspect_shap(...)` | Same options/defaults as `shap`; inspect structural eligibility and nominal work |
 | `report.member_shap(...)` | `prediction_type="link"`, `feature_space="processed"`, plus `shap` options |
 | `report.weighted_member_shap(...)` | `prediction_type="link"` or `"response"`, `max_samples=1000`, `weights=None`, `group_one_hot=True`, `n_threads=None`; fixed boosted blends only; model-specific tree-path references |
+| `report.export(destination, ...)` | `include_pdp=False`, `include_dependence=False`, `auto_color=False`, `shap_kwargs=None`, `pdp_kwargs=None`, `shap_result=None`; destination is a directory or `.xlsx` path |
 | `report.pdp(features, ...)` | One/two feature names; `grids=None`, `grid_size=20`, `percentiles=(.05, .95)`, `weights=None`, `max_samples=None` |
 | `report.ice(feature, ...)` | One name; `grid=None`, `grid_size=20`, `percentiles=(.05, .95)`, `centered=False`, `reference=None`, `display_rows=100`, `weights=None`, `max_samples=None` |
 | `report.ale(features, ...)` | One/two numeric names; `bins=None` (20 or 10 per axis), `edges=None`, `weights=None`, `max_samples=None`, `xlim=None` |
@@ -617,6 +618,47 @@ individual waterfalls and dependence figures can be saved with `output_path`.
 Effects export their plot and support tables. Figure methods return Matplotlib
 figures; callers should close figures they no longer need.
 
+### Export a report with per-feature plots
+
+`report.export()` writes the aggregate SHAP importance and beeswarm, their
+tables, and any requested one-feature plots. `include_pdp=True` calculates a
+PDP for each report feature. `include_dependence=True` plots the dependence of
+each feature's SHAP contribution on its observed values. Set `auto_color=True`
+to choose coloring features for the SHAP dependence plots. Dependence plots
+use one color by default. An ensemble report exports one set for the ensemble's
+combined predictions.
+
+```python
+report.export(
+    "output/explanations",
+    include_pdp=True,
+    include_dependence=True,
+    auto_color=True,
+    shap_kwargs={"max_samples": 250, "max_background": 50, "n_permutations": 5},
+    pdp_kwargs={"max_samples": 2000, "grid_size": 12},
+)
+```
+
+In a folder export, `pdp/` contains the PDP figures, curves, support tables,
+and settings by feature. `dependence/` contains the SHAP dependence figures.
+Use `pdp_kwargs={"grids": {...}}` to set explicit levels for categorical features
+with more than 30 observed levels.
+The same options work when the destination is a path ending in `.xlsx`. Install
+the `excel` extra (`pip install -e '.[explain,excel]'`, included in `all`) to use
+this format:
+
+```python
+report.export("output/explanations.xlsx", include_pdp=True, include_dependence=True,
+              auto_color=False, shap_result=importance)
+```
+
+The workbook embeds all requested plots on `Charts` and includes the SHAP tables,
+PDP values and support, and settings on separate worksheets. `shap_result` reuses
+an existing result from the report, including a weighted member diagnostic. If
+omitted, `report.export()` calls `shap()` with `shap_kwargs` and needs a background
+population. To export just an existing SHAP result and its charts, call
+`importance.export("output/shap.xlsx", include_dependence=True)`.
+
 | Result | Table contents | Export files |
 | --- | --- | --- |
 | `EffectResult.table` | `value`, optional `value_2`, and `prediction` for PDP/ICE or `effect` for ALE; ICE also has local `row`, `source_row`, and `weight` | `effects.csv` |
@@ -626,9 +668,10 @@ figures; callers should close figures they no longer need.
 | `ShapResult.samples` | Diagnostic feature values aligned to local row numbers | `samples.csv` |
 | `ShapResult.summary()` | `feature`, `mean_abs_contribution`, `mean_contribution`, `repeat_std` | `importance.csv` |
 
-Each export also writes `settings.json`. Effects write `effect.png` and
-`effect.svg`; SHAP writes `importance.png/.svg` and `beeswarm.png/.svg`. SHAP
-waterfall/dependence plots are saved separately with `output_path=...`.
+Folder exports also write `settings.json`. Effects write `effect.png` and
+`effect.svg`. SHAP writes `importance.png/.svg` and `beeswarm.png/.svg`, and
+adds per-feature dependence plots when requested. To save a selected waterfall
+or dependence plot, pass `output_path=...` to the corresponding plot method.
 Settings retain units, scale, input row indices, averaging weights, feature
 metadata, sampling and engine configuration; SHAP also records background row
 indices and version. Exports contain feature values and row positions but do
@@ -669,6 +712,7 @@ not automatically part of `.save()` or `EvaluationReport.export()`.
 | Symptom | Action |
 | --- | --- |
 | SHAP import error | Install the `explain` extra in the same environment/kernel used to run the model. |
+| Excel export import error | Install the `excel` extra with `pip install -e '.[excel]'` from the repository root. |
 | SHAP asks for a background | Pass representative original `ModelData` as `background=` to `.explain()`. |
 | Unknown feature | Inspect `report.feature_names`; reducers replace raw names with processed outputs. |
 | Incompatible PCA basis | Explain members individually, or use genuinely compatible fitted transformations; renaming components is insufficient. |

@@ -627,8 +627,8 @@ class ShapResult:
         self._label_plot(ax)
         return _save(fig, output_path)
 
-    def export(self, directory):
-        """Write stored SHAP tables, settings, and summary figures to disk.
+    def export(self, directory, *, include_dependence=False, auto_color=False):
+        """Write stored SHAP tables, settings, and figures to disk.
 
         Parameters
         ----------
@@ -638,17 +638,17 @@ class ShapResult:
             settings.json, and importance/beeswarm figures in PNG and SVG.
             Existing files with these names are overwritten. Does not recalculate
             SHAP; figures and importance use the stored contributions.
+            Use a path ending in ``.xlsx`` to write one workbook with embedded
+            figures instead. This requires the ``excel`` extra.
+        include_dependence : bool, default=False
+            Include an individual SHAP dependence plot for every feature.
+        auto_color : bool, default=False
+            Automatically choose a coloring feature for each dependence plot.
 
         Returns
         -------
         None
         """
-        import matplotlib.pyplot as plt
+        from .export import export_explanations
 
-        _metadata(directory, self.settings)
-        for name in ("contributions", "predictions", "samples"):
-            getattr(self, name).write_csv(Path(directory) / f"{name}.csv")
-        self.summary().write_csv(Path(directory) / "importance.csv")
-        for suffix in ("png", "svg"):
-            plt.close(self.plot_importance(output_path=Path(directory) / f"importance.{suffix}"))
-            plt.close(self.plot_beeswarm(output_path=Path(directory) / f"beeswarm.{suffix}"))
+        export_explanations(self, directory, include_dependence=include_dependence, auto_color=auto_color)

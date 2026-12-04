@@ -510,6 +510,40 @@ class ExplanationReport:
         self._shap_cache = (key, result)
         return result
 
+    def export(self, destination, *, include_pdp=False, include_dependence=False, auto_color=False,
+               shap_kwargs=None, pdp_kwargs=None, shap_result=None):
+        """Export SHAP summary plots and optional one-feature plots for this report.
+
+        A directory receives CSV, JSON, PNG and SVG files. A path ending in
+        ``.xlsx`` receives one workbook with tables, settings and embedded plots
+        (requires the ``excel`` extra). ``include_pdp`` calculates one PDP per
+        report feature using ``pdp_kwargs``. ``include_dependence`` adds a SHAP
+        dependence plot per explained feature, with optional ``auto_color``.
+        Ensemble PDPs and default SHAP use the ensemble's combined predictions.
+
+        ``shap_kwargs`` are passed to ``shap()``. Alternatively, pass a stored
+        ``shap_result`` from this report, such as a weighted member diagnostic.
+        """
+        from .export import export_explanations
+
+        if shap_result is not None and shap_kwargs is not None:
+            raise ValueError("Specify either shap_result or shap_kwargs")
+        if shap_result is not None and not isinstance(shap_result, ShapResult):
+            raise TypeError("shap_result must be a ShapResult")
+        pdps = ()
+        if include_pdp:
+            options = dict(pdp_kwargs or {})
+            grids = options.pop("grids", None) or {}
+            features = self.feature_names
+            if set(grids) - set(features):
+                raise ValueError("Grid keys must name report features")
+            pdps = (self.pdp(feature, grids={feature: grids[feature]} if feature in grids else None,
+                             **options) for feature in features)
+        if shap_result is None:
+            shap_result = self.shap(**(shap_kwargs or {}))
+        export_explanations(shap_result, destination, include_dependence=include_dependence,
+                            auto_color=auto_color, pdps=pdps)
+
     def inspect_shap(self, **kwargs):
         """Inspect engine eligibility and nominal work without computing SHAP.
 

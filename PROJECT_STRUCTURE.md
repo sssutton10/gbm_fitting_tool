@@ -1551,11 +1551,15 @@ callbacks honor this inference override; legacy callbacks keep their fitted
 verification policy and disclose it in member metadata. Preprocessing pools
 remain independent. This differs from ensemble fitting's worker-level threading.
 
-`explanation/results.py` provides Polars tables, summaries, plots, and separate
-CSV/JSON/PNG/SVG exports. These are independent of model persistence and
-`EvaluationReport.export()`. Loaded artifacts need original scoring/reference
-data explicitly, without training attachment. Progress/cancellation uses the
-existing event types with the `explain` stage.
+`explanation/results.py` provides Polars tables, summaries, and plots.
+`explanation/export.py` writes SHAP results and optional per-feature charts to
+a folder or one Excel workbook. `ExplanationReport.export()` can compute
+one-variable PDPs for every feature and use either a newly computed or stored
+SHAP result. On an ensemble report, the PDPs explain the combined prediction.
+Workbook export uses the optional `excel` extra and embeds plots with their
+data and settings. Explanation exports are independent of model persistence
+and `EvaluationReport.export()`. Loaded artifacts need original scoring and
+reference data. Progress and cancellation use the `explain` event stage.
 
 See [the user guide](docs/explanations.md) for arguments, sample/weight defaults,
 result schemas, interpretation, and troubleshooting. Run

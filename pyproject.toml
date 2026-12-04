@@ -25,12 +25,14 @@ lightgbm = ["lightgbm>=4.2"]
 xgboost = ["xgboost>=2.0"]
 catboost = ["catboost>=1.2"]
 explain = ["shap>=0.44"]
+excel = ["xlsxwriter>=3.1"]
 umap = ["umap-learn>=0.5"]
 all = [
     "lightgbm>=4.2",
     "xgboost>=2.0",
     "catboost>=1.2",
     "shap>=0.44",
+    "xlsxwriter>=3.1",
     "umap-learn>=0.5",
 ]
 dev = [

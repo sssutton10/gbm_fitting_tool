@@ -371,6 +371,13 @@ To keep outliers from stretching a chart, pass `ylim=(-0.05, 0.05)` to
 `plot_dependence()` or `xlim=(-0.05, 0.05)` to `plot_beeswarm()`. These bounds
 change only the display.
 
+For a single Excel workbook with aggregate SHAP charts, one-variable PDPs,
+and optional automatically colored SHAP dependence charts, use
+`report.export("output/explanations.xlsx", include_pdp=True, include_dependence=True, auto_color=True)`.
+Install the `excel` extra and supply a SHAP background when building the report,
+or pass a precomputed `shap_result` such as `shap_result=response` from the
+example above. A directory path exports CSV tables and PNG/SVG figures.
+
 See the [complete guide](docs/explanations.md) for interpretation, sampling,
 weighting, saved models, output schemas, and troubleshooting. Keep the final
 holdout reserved until model choices are locked; explanation-driven revisions
