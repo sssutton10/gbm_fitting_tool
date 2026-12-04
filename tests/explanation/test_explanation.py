@@ -187,7 +187,7 @@ def test_effect_ylim_caps_only_the_main_plot(method):
     report = analytic(data, lambda f: 1 + f["x"].to_numpy() ** 3).explain(data)
     options = {"edges": {"x": [0, 1, 2, 3]}} if method == "ale" else {}
     result = getattr(report, method)("x", **options)
-    full = result.plot()
+    full = result.plot(cap_outliers=False)
     capped = result.plot(ylim=(None, 5))
     assert full.axes[0].get_ylim()[1] > 5
     assert capped.axes[0].get_ylim()[1] == 5
@@ -195,6 +195,52 @@ def test_effect_ylim_caps_only_the_main_plot(method):
     assert capped.axes[1].get_ylim() == full.axes[1].get_ylim()
     plt.close(full)
     plt.close(capped)
+
+
+@pytest.mark.parametrize("method", ["pdp", "ice"])
+def test_effect_plot_caps_extreme_feature_and_prediction(method):
+    import matplotlib.pyplot as plt
+
+    data = population()
+    report = analytic(data, lambda f: 1 + f["x"].to_numpy()).explain(data)
+    grid = [0., 1., 2., 1000.]
+    result = report.pdp("x", grids={"x": grid}) if method == "pdp" else report.ice("x", grid=grid)
+    automatic = result.plot()
+    full = result.plot(cap_outliers=False)
+    manual_x = result.plot(xlim=(None, None))
+    try:
+        ax = automatic.axes[0]
+        assert 2 < ax.get_xlim()[1] < 10
+        assert 3 < ax.get_ylim()[1] < 10
+        assert ax.get_title(loc="right") == "Outliers clipped"
+        assert full.axes[0].get_xlim()[1] > 1000
+        assert full.axes[0].get_ylim()[1] > 1001
+        assert manual_x.axes[0].get_xlim() == full.axes[0].get_xlim()
+        assert manual_x.axes[0].get_ylim() == ax.get_ylim()
+        assert result.table["prediction"].max() == 1001
+        assert automatic.axes[1].get_ylim() == full.axes[1].get_ylim()
+    finally:
+        for fig in (automatic, full, manual_x):
+            plt.close(fig)
+
+
+def test_effect_heatmap_caps_color_scale_and_keeps_grid():
+    import matplotlib.pyplot as plt
+
+    data = population()
+    report = analytic(data, lambda f: 1 + f["x"].to_numpy() + f["z"].to_numpy()
+                      + 1000 * ((f["x"] == 3) & (f["z"] == 3)).to_numpy()).explain(data)
+    result = report.pdp(["x", "z"], grids={"x": range(4), "z": range(4)})
+    automatic, full = result.plot(), result.plot(cap_outliers=False)
+    try:
+        image = automatic.axes[0].images[0]
+        assert image.get_clim()[1] < 10
+        assert image.colorbar.extend == "max"
+        assert full.axes[0].images[0].get_clim()[1] == 1007
+        np.testing.assert_array_equal(image.get_array(), full.axes[0].images[0].get_array())
+    finally:
+        plt.close(automatic)
+        plt.close(full)
 
 
 def test_mixed_native_one_hot_and_selected_levels():
@@ -386,16 +432,24 @@ def test_shap_plot_limits_preserve_outliers_in_stored_values(tmp_path):
                                   "contribution": [-1., 0., 1., 1000.]})
     predictions = pl.DataFrame({"row": range(4), "repeat": [0] * 4, "base_value": [2.] * 4,
                                  "prediction": [1., 2., 3., 1002.]})
-    result = ShapResult(contributions, predictions, pl.DataFrame({"x": range(4)}),
+    result = ShapResult(contributions, predictions, pl.DataFrame({"x": [0., 1., 2., 1000.]}),
                         {"units": "response", "feature_metadata": {"x": {"kind": "numeric"}}}, np.ones(4))
-    full = result.plot_dependence("x")
+    full = result.plot_dependence("x", cap_outliers=False)
+    automatic = result.plot_dependence("x")
     capped = result.plot_dependence("x", ylim=(None, 2), output_path=tmp_path / "capped.svg")
     assert full.axes[0].get_ylim()[1] > 1000
+    assert full.axes[0].get_xlim()[1] > 1000
+    assert 2 < automatic.axes[0].get_xlim()[1] < 10
+    assert 1 < automatic.axes[0].get_ylim()[1] < 10
     assert capped.axes[0].get_ylim()[1] == 2
     assert -2 < capped.axes[0].get_ylim()[0] <= -1
     np.testing.assert_allclose(capped.axes[0].collections[0].get_offsets()[:, 1], contributions["contribution"])
     assert (tmp_path / "capped.svg").is_file()
 
+    automatic_swarm = result.plot_beeswarm()
+    assert 1 < automatic_swarm.axes[0].get_xlim()[1] < 10
+    np.testing.assert_allclose(automatic_swarm.axes[0].collections[0].get_offsets()[:, 0],
+                               contributions["contribution"])
     swarm = result.plot_beeswarm(xlim=(-2, 2))
     assert swarm.axes[0].get_xlim() == (-2, 2)
     np.testing.assert_allclose(swarm.axes[0].collections[0].get_offsets()[:, 0], contributions["contribution"])
@@ -407,12 +461,47 @@ def test_shap_plot_limits_preserve_outliers_in_stored_values(tmp_path):
     assert waterfall.axes[0].get_xlim() == (0, 5)
     assert waterfall.axes[0].patches[0].get_width() == 1000
     assert result.contributions.equals(contributions)
-    for fig in (full, capped, swarm, importance, waterfall):
+    for fig in (full, automatic, capped, automatic_swarm, swarm, importance, waterfall):
         plt.close(fig)
     with pytest.raises(ValueError, match="ylim"):
         result.plot_dependence("x", ylim=(2, -2))
     with pytest.raises(ValueError, match="xlim"):
         result.plot_beeswarm(xlim=(None, np.inf))
+
+
+def test_shap_importance_caps_extreme_bar_with_zero_origin():
+    import matplotlib.pyplot as plt
+
+    features = ["a", "b", "c", "d"]
+    contributions = pl.DataFrame({"feature": features, "row": [0] * 4, "repeat": [0] * 4,
+                                  "contribution": [1., 2., 3., 1000.]})
+    result = ShapResult(contributions, pl.DataFrame(), pl.DataFrame({name: [0] for name in features}),
+                        {"units": "response"}, np.ones(1))
+    figure = result.plot_importance()
+    try:
+        ax = figure.axes[0]
+        assert ax.get_xlim()[0] == 0
+        assert 3 < ax.get_xlim()[1] < 10
+        assert ax.patches[-1].get_width() == 1000
+    finally:
+        plt.close(figure)
+
+
+def test_shap_beeswarm_keeps_sparse_effects_visible():
+    import matplotlib.pyplot as plt
+
+    values = [0.] * 16 + [-2., -2., -2., -1000.]
+    contributions = pl.DataFrame({"feature": ["x"] * len(values), "row": range(len(values)),
+                                  "repeat": [0] * len(values), "contribution": values})
+    result = ShapResult(contributions, pl.DataFrame(), pl.DataFrame({"x": range(len(values))}),
+                        {"units": "response", "feature_metadata": {"x": {"kind": "numeric"}}},
+                        np.ones(len(values)))
+    figure = result.plot_beeswarm()
+    try:
+        lower, upper = figure.axes[0].get_xlim()
+        assert -10 < lower < -2 < 0 < upper
+    finally:
+        plt.close(figure)
 
 
 def test_report_export_one_pdp_and_dependence_per_ensemble_feature(tmp_path, monkeypatch):

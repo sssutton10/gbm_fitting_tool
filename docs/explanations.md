@@ -398,23 +398,32 @@ cap the number of rows calculated or retained in result tables.
 
 ### Display limits for explanation plots
 
-Use `(lower, upper)` to zoom the value axis. Either bound can be `None` to
-autoscale that end. Use `ylim` when contributions or effects run vertically,
-and `xlim` for the horizontal SHAP charts.
+Explanation figures automatically cap isolated extremes outside three
+interquartile ranges from the outer quartiles. Caps apply to the contribution
+axis in SHAP beeswarms and importance charts, both numeric axes in SHAP
+dependence and one-feature effect plots, and the color scale in two-feature
+PDP and ALE heatmaps. Categorical effect plots keep every category and cap the
+effect axis. Capped axes say **Outliers clipped** and capped color bars show
+extensions. Waterfalls display the complete path from the baseline to the
+prediction by default.
+
+Pass `cap_outliers=False` to show the full range. Use `(lower, upper)` to
+override an axis. Either bound can be `None` to let Matplotlib choose that end.
+`(None, None)` restores the full range on that axis alone.
 
 ```python
 values.plot_dependence("driver_age", ylim=(-0.05, 0.05))
+values.plot_dependence("driver_age", xlim=(None, None))
 values.plot_beeswarm(xlim=(-0.05, 0.05))
 values.plot_importance(xlim=(None, 0.05))
 values.plot_waterfall(row=0, xlim=(0.0, 0.5))
 report.ice("driver_age").plot(ylim=(None, 0.5))
+report.pdp(["driver_age", "vehicle_age"]).plot(cap_outliers=False)
 ```
 
-Limits affect only the figure, including a figure saved via `output_path`.
-All rows still contribute to summaries and exported tables. In a capped
-beeswarm, visible points are packed using their own contribution range. The
-`ylim` option also works for one-feature PDP and ALE, including categorical
-PDP. In two-feature heatmaps, effects are shown on the color scale.
+Display caps also apply to figures in directory and Excel exports. Summaries
+and exported data tables use the original values. In a capped beeswarm, visible
+points are packed using their own contribution range.
 
 ## Weighted member raw-score diagnostic
 

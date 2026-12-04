@@ -73,6 +73,41 @@ def _set_plot_limits(ax, limits, *, vertical=False):
     set_limits(lower, upper)
 
 
+def _outlier_limits(values, *, include_zero=False):
+    """Return padded display bounds when a tail lies beyond the outer IQR fences."""
+    values = np.asarray(values, dtype=float)
+    values = values[np.isfinite(values)]
+    if values.size < 4:
+        return None
+    q1, q3 = np.quantile(values, [.25, .75], method="nearest")
+    if q1 == q3:
+        # A spike at zero is common in SHAP plots. Use the spread of the
+        # remaining values so sparse effects do not all count as outliers.
+        off_center = values[values != q1]
+        if off_center.size > 1:
+            tail_q1, tail_q3 = np.quantile(off_center, [.25, .75], method="nearest")
+            q1, q3 = min(q1, tail_q1), max(q3, tail_q3)
+    with np.errstate(over="ignore"):
+        distance = 3 * (q3 - q1)
+        inliers = values[(values >= q1 - distance) & (values <= q3 + distance)]
+        if len(inliers) == len(values):
+            return None
+        lower, upper = float(inliers.min()), float(inliers.max())
+        if include_zero:
+            lower, upper = min(lower, 0.), max(upper, 0.)
+        span = upper - lower
+        padding = .05 * (span or abs(lower) or 1.)
+        limits = [lower - padding, upper + padding]
+    if np.isfinite(limits).all() and limits[0] < limits[1]:
+        if values.min() < limits[0] or values.max() > limits[1]:
+            return limits
+    return None
+
+
+def _label_clipped_outliers(ax):
+    ax.set_title("Outliers clipped", loc="right", fontsize="small")
+
+
 def _dependence_groups(x, contributions, numeric):
     rows = np.flatnonzero(np.isfinite(x) & np.isfinite(contributions))
     rows = rows[np.argsort(x[rows], kind="stable")]
@@ -138,7 +173,7 @@ class EffectResult:
     support: pl.DataFrame
     settings: dict
 
-    def plot(self, output_path=None, *, xlim=None, ylim=None):
+    def plot(self, output_path=None, *, xlim=None, ylim=None, cap_outliers=True):
         """Plot stored effects with observed support, without recalculating them.
 
         Parameters
@@ -151,12 +186,15 @@ class EffectResult:
             (0, 2) or (None, 2) to cap only the upper end. None uses the bounds
             stored by ``ale(xlim=...)``, or automatic limits if absent. Overrides
             affect this figure only; calculations, binning, centering, support,
-            and stored tables stay unchanged. Use (None, None) for automatic
+            and stored tables stay unchanged. Use (None, None) for full-range
             limits even when the result has stored bounds. Not supported for
             categorical plots or two-feature heatmaps.
         ylim : pair of float or None, optional
             Displayed prediction or effect bounds for a one-feature plot.
             Use None for either bound to keep that end automatic.
+        cap_outliers : bool, default=True
+            Clip extreme values on numeric plot axes without explicit limits.
+            For two-feature heatmaps, cap the effect color scale.
 
         Returns
         -------
@@ -178,44 +216,66 @@ class EffectResult:
             raise ValueError("ylim requires a one-feature effect plot")
         value_column = "effect" if kind == "ale" else "prediction"
         fig, (ax, density) = plt.subplots(2, 1, figsize=(8, 6), height_ratios=[4, 1])
+        x_cap, y_cap = None, None
         if len(features) == 2:
             xs = self.table["value"].unique(maintain_order=True).to_list()
             ys = self.table["value_2"].unique(maintain_order=True).to_list()
             z = np.full((len(ys), len(xs)), np.nan)
             for row in self.table.iter_rows(named=True):
                 z[ys.index(row["value_2"]), xs.index(row["value"])] = row[value_column]
-            im = ax.imshow(z, origin="lower", aspect="auto")
+            color_limits = _outlier_limits(z, include_zero=kind == "ale") if cap_outliers else None
+            color_options = {}
+            extend = "neither"
+            if color_limits is not None:
+                lower, upper = color_limits
+                color_options = dict(vmin=lower, vmax=upper)
+                below, above = np.nanmin(z) < lower, np.nanmax(z) > upper
+                extend = "both" if below and above else "min" if below else "max"
+            im = ax.imshow(z, origin="lower", aspect="auto", **color_options)
             ax.set_xticks(range(len(xs)), [_label(v) for v in xs], rotation=45, ha="right")
             ax.set_yticks(range(len(ys)), [_label(v) for v in ys])
             ax.set_ylabel(features[1])
-            fig.colorbar(im, ax=ax, label=self.settings["units"] + (" (centered effect)" if kind == "ale" else ""))
+            fig.colorbar(im, ax=ax, extend=extend,
+                         label=self.settings["units"] + (" (centered effect)" if kind == "ale" else ""))
             for cell in self.support.filter(pl.col("unsupported")).iter_rows(named=True):
                 ax.scatter(xs.index(cell["value"]), ys.index(cell["value_2"]), color="white", edgecolors="black", marker="X", s=55)
         else:
             values = self.table["value"].unique(maintain_order=True).to_list()
             numeric = self.settings["feature_metadata"][features[0]]["kind"] == "numeric"
             x = np.asarray(values, dtype=float) if numeric else np.arange(len(values))
+            if cap_outliers and numeric and x_limits is None:
+                x_cap = _outlier_limits(x)
             if kind == "ice":
                 ids = self.table["row"].unique(maintain_order=True).to_list()
                 cap = self.settings.get("display_rows", 100)
                 ids = np.random.default_rng(self.settings["seed"]).choice(ids, min(cap, len(ids)), replace=False)
+                displayed = []
                 for row_id in ids:
                     y = self.table.filter(pl.col("row") == int(row_id))[value_column]
+                    displayed.append(y.to_numpy())
                     if numeric:
                         ax.plot(x, y, alpha=.25)
                     else:
                         ax.scatter(x, y, alpha=.25, s=12)
+                y_values = np.concatenate(displayed) if displayed else []
             else:
+                y_values = self.table[value_column].to_numpy()
                 if numeric:
                     ax.plot(x, self.table[value_column], marker="o")
                 else:
                     ax.scatter(x, self.table[value_column])
+            if cap_outliers and y_limits is None:
+                y_cap = _outlier_limits(y_values, include_zero=kind == "ale" or self.settings.get("centered"))
             if not numeric:
                 ax.set_xticks(x, [_label(v) for v in values], rotation=45, ha="right")
             ax.set_ylabel(self.settings["units"] + (" (centered difference)" if kind == "ale" or self.settings.get("centered") else ""))
         if x_limits is not None:
             ax.set_xlim(*x_limits)
-        _set_plot_limits(ax, y_limits, vertical=True)
+        else:
+            _set_plot_limits(ax, x_cap)
+        _set_plot_limits(ax, y_cap if y_limits is None else y_limits, vertical=True)
+        if x_cap is not None or y_cap is not None:
+            _label_clipped_outliers(ax)
         ax.set_xlabel(features[0])
         ax.set_title(f"{kind.upper()} — {self.settings['prediction_type']}")
         if "count" in self.support.columns:
@@ -377,7 +437,7 @@ class ShapResult:
             pl.col("row").n_unique().alias("n_rows"),
         )
 
-    def plot_importance(self, top_n=20, groups=None, output_path=None, *, xlim=None):
+    def plot_importance(self, top_n=20, groups=None, output_path=None, *, xlim=None, cap_outliers=True):
         """Plot a horizontal bar chart of weighted mean absolute SHAP values.
 
         Parameters
@@ -394,6 +454,8 @@ class ShapResult:
         xlim : pair of float or None, optional
             Displayed bounds for mean absolute contributions. Use None for
             either bound to keep that end automatic.
+        cap_outliers : bool, default=True
+            Clip extreme bar lengths when xlim is omitted.
 
         Returns
         -------
@@ -406,12 +468,17 @@ class ShapResult:
         table = self.summary(groups).head(top_n).reverse()
         fig, ax = plt.subplots(figsize=(8, max(4, table.height * .3)))
         ax.barh(table["feature"], table["mean_abs_contribution"])
+        if cap_outliers and limits is None:
+            limits = _outlier_limits(table["mean_abs_contribution"], include_zero=True)
+            if limits is not None:
+                limits[0] = 0.
+                _label_clipped_outliers(ax)
         _set_plot_limits(ax, limits)
         ax.set_xlabel(f"Mean absolute SHAP contribution ({self.settings['units']})")
         self._label_plot(ax)
         return _save(fig, output_path)
 
-    def plot_beeswarm(self, top_n=20, output_path=None, *, xlim=None):
+    def plot_beeswarm(self, top_n=20, output_path=None, *, xlim=None, cap_outliers=True):
         """Plot per-row SHAP contributions colored by feature values.
 
         Parameters
@@ -426,6 +493,8 @@ class ShapResult:
         xlim : pair of float or None, optional
             Displayed bounds for signed contributions. Use None for either
             bound to keep that end automatic. Point packing uses visible values.
+        cap_outliers : bool, default=True
+            Clip extreme contributions when xlim is omitted.
 
         Returns
         -------
@@ -439,12 +508,19 @@ class ShapResult:
 
         limits = _validate_axis_limits(xlim, "xlim")
         names = self.summary().head(top_n)["feature"].to_list()[::-1]
+        values_by_feature = [
+            self.contributions.filter(pl.col("feature") == name).group_by("row").agg(
+                pl.col("contribution").mean()).sort("row")["contribution"].to_numpy()
+            for name in names
+        ]
         fig, ax = plt.subplots(figsize=(8, max(4, len(names) * .35)))
+        if cap_outliers and limits is None and values_by_feature:
+            limits = _outlier_limits(np.concatenate(values_by_feature), include_zero=True)
+            if limits is not None:
+                _label_clipped_outliers(ax)
         cmap = "coolwarm"
         alpha = .65
-        for index, name in enumerate(names):
-            values = self.contributions.filter(pl.col("feature") == name).group_by("row").agg(
-                pl.col("contribution").mean()).sort("row")["contribution"].to_numpy()
+        for index, (name, values) in enumerate(zip(names, values_by_feature)):
             color = self.samples[name]
             if color.dtype.is_numeric() and self.settings["feature_metadata"][name]["kind"] == "numeric":
                 colors = color.cast(pl.Float64).to_numpy().copy()
@@ -557,7 +633,8 @@ class ShapResult:
                 color_by, color = name, candidate
         return color_by, color
 
-    def plot_dependence(self, feature, color_by=None, output_path=None, *, auto_color=False, ylim=None):
+    def plot_dependence(self, feature, color_by=None, output_path=None, *, auto_color=False,
+                        xlim=None, ylim=None, cap_outliers=True):
         """Plot a feature's observed values against its stored SHAP contributions.
 
         Parameters
@@ -578,9 +655,14 @@ class ShapResult:
             with SHAP contributions within groups of similar plotted values.
             This exploratory ranking uses the plotted sample. If no candidate
             scores above zero, use a single color.
+        xlim : pair of float or None, optional
+            Displayed feature bounds for a numeric feature.
         ylim : pair of float or None, optional
             Displayed bounds for signed contributions. Use None for either
             bound to keep that end automatic.
+        cap_outliers : bool, default=True
+            Clip extreme feature values and contributions on axes whose limits
+            are omitted.
 
         Returns
         -------
@@ -590,7 +672,8 @@ class ShapResult:
         """
         import matplotlib.pyplot as plt
 
-        limits = _validate_axis_limits(ylim, "ylim")
+        x_limits = _validate_axis_limits(xlim, "xlim")
+        y_limits = _validate_axis_limits(ylim, "ylim")
         values = self.contributions.filter(pl.col("feature") == feature).group_by("row").agg(
             pl.col("contribution").mean()).sort("row")
         if not values.height:
@@ -602,6 +685,8 @@ class ShapResult:
             x_values = x.to_numpy()
             labels = None
         else:
+            if x_limits is not None:
+                raise ValueError("xlim requires a numeric feature")
             levels = x.cast(pl.String).fill_null("missing")
             labels = levels.unique(maintain_order=True).to_list()
             codes = {label: index for index, label in enumerate(labels)}
@@ -623,7 +708,12 @@ class ShapResult:
             fig.colorbar(dots, ax=ax, label=color_by + " (category codes where applicable)")
         if labels is not None:
             ax.set_xticks(range(len(labels)), labels, rotation=45, ha="right")
-        _set_plot_limits(ax, limits, vertical=True)
+        x_cap = _outlier_limits(x_values) if cap_outliers and numeric and x_limits is None else None
+        y_cap = _outlier_limits(contributions, include_zero=True) if cap_outliers and y_limits is None else None
+        _set_plot_limits(ax, x_cap if x_limits is None else x_limits)
+        _set_plot_limits(ax, y_cap if y_limits is None else y_limits, vertical=True)
+        if x_cap is not None or y_cap is not None:
+            _label_clipped_outliers(ax)
         ax.set_xlabel(feature)
         ax.set_ylabel(f"SHAP contribution ({self.settings['units']})")
         self._label_plot(ax)

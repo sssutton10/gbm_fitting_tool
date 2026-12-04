@@ -380,9 +380,10 @@ separate member results.
 machine; None preserves backend defaults. This is an inference-only setting,
 not a worker count or a process-wide limit on preprocessing pools.
 
-To keep outliers from stretching a chart, pass `ylim=(-0.05, 0.05)` to
-`plot_dependence()` or `xlim=(-0.05, 0.05)` to `plot_beeswarm()`. These bounds
-change only the display.
+Explanation plots automatically cap extreme values on applicable axes and
+heatmap color scales. Pass `cap_outliers=False` to see the full range, or use
+explicit bounds such as `ylim=(-0.05, 0.05)` on `plot_dependence()`. Summaries
+and exported tables retain the original values.
 
 For a single Excel workbook with aggregate SHAP charts, one-variable PDPs,
 and optional automatically colored SHAP dependence charts, use
