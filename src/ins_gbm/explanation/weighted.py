@@ -90,6 +90,33 @@ def _rescale_to_response(values, raw_baseline, raw_prediction, scoring_link):
     return contributions, baselines, predictions
 
 
+def _verified_link_shap(fitted, batch, explainer, adjustment, *, label,
+                        n_threads=None, native_model=None, verification_kwargs=None):
+    inputs = _native_input(fitted, batch, n_threads)
+    if n_threads is not None:
+        values, base = _threaded_shap(fitted, inputs, native_model, n_threads)
+    else:
+        values = np.asarray(explainer.shap_values(inputs, check_additivity=True), dtype=float)
+        base = np.asarray(explainer.expected_value, dtype=float).reshape(-1)
+    if values.shape != (batch.n_rows, len(fitted.feature_names)) or base.size != 1:
+        raise ValueError(f"Unsupported native raw SHAP output for {label}")
+    native = np.asarray(_native_raw(fitted, inputs, n_threads, native_model), dtype=float).reshape(-1)
+    if not np.allclose(native, base[0] + values.sum(axis=1), atol=1e-6, rtol=2e-5):
+        raise ValueError(f"Native raw SHAP reconstruction failed for {label}")
+    # Training base margins can replace the native learned intercept.
+    context_free_link = fitted.predict_fn(replace(batch, exposure=None, offset=None), "link",
+                                          **(verification_kwargs or {})).to_numpy()
+    delta = context_free_link.astype(float) - native
+    if adjustment is None:
+        adjustment = float(delta[0])
+    if not np.allclose(delta, adjustment, atol=1e-6, rtol=2e-5):
+        raise ValueError(f"{label.capitalize()} wrapper raw scores are not affine-equivalent to native tree output")
+    baseline = float(base[0]) + adjustment
+    if not np.isfinite(values).all() or not np.isfinite(context_free_link).all() or not np.isfinite(baseline):
+        raise ValueError(f"Nonfinite native raw explanation for {label}")
+    return values, baseline, context_free_link, adjustment
+
+
 def weighted_member_shap(report, *, max_samples, weights, group_one_hot, n_threads=None,
                          prediction_type="link"):
     if type(report.adapter.ensemble) is not FittedBlendingEnsemble:
@@ -191,30 +218,10 @@ def weighted_member_shap(report, *, max_samples, weights, group_one_hot, n_threa
             report._event("weighted_member_shap_batch", start, len(indices), member_index=index,
                           n_threads=n_threads, verification_thread_control=verification_control)
             batch = slice_model_data(prepared, list(range(start, stop)))
-            inputs = _native_input(fitted, batch, n_threads)
-            if n_threads is not None:
-                values, base = _threaded_shap(fitted, inputs, native_model, n_threads)
-            else:
-                values = np.asarray(explainer.shap_values(inputs, check_additivity=True), dtype=float)
-                base = np.asarray(explainer.expected_value, dtype=float).reshape(-1)
-            if values.shape != (stop - start, len(fitted.feature_names)) or base.size != 1:
-                raise ValueError(f"Unsupported native raw SHAP output for member {index}")
-            native = np.asarray(_native_raw(fitted, inputs, n_threads, native_model), dtype=float).reshape(-1)
-            if not np.allclose(native, base[0] + values.sum(axis=1), atol=1e-6, rtol=2e-5):
-                raise ValueError(f"Native raw SHAP reconstruction failed for member {index}")
-            # Match the wrapper's context-free intercept convention (XGBoost
-            # training base margins can replace the native learned intercept).
-            context_free_link = fitted.predict_fn(replace(batch, exposure=None, offset=None), "link",
-                                                  **verification_kwargs).to_numpy()
+            values, baseline, context_free_link, adjustment = _verified_link_shap(
+                fitted, batch, explainer, adjustment, label=f"member {index}", n_threads=n_threads,
+                native_model=native_model, verification_kwargs=verification_kwargs)
             actual = context_free_link.astype(float)
-            delta = actual - native
-            if adjustment is None:
-                adjustment = float(delta[0])
-            if not np.allclose(delta, adjustment, atol=1e-6, rtol=2e-5):
-                raise ValueError(f"Member {index} wrapper raw scores are not affine-equivalent to native tree output")
-            baseline = float(base[0]) + adjustment
-            if not np.isfinite(values).all() or not np.isfinite(actual).all() or not np.isfinite(baseline):
-                raise ValueError(f"Nonfinite native raw explanation for member {index}")
             member_bases.append(baseline)
             if response:
                 scoring_link = context_free_link

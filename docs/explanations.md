@@ -43,7 +43,7 @@ data container contract but do not enter explanation calculations.
 ```python
 report = fitted.explain(
     scoring_data,
-    background=training_reference,  # required only for SHAP
+    background=training_reference,  # reference for interventional or permutation SHAP
     prediction_type="response",
     seed=42,
     batch_size=1024,
@@ -254,6 +254,34 @@ through reducers require permutation SHAP. Explicit `engine="tree"` fails for un
 fallback reason are saved. Tree-path-dependent explanations are never silently
 substituted for the explicit empirical reference distribution.
 
+### Tree-path response contributions for a single model
+
+For a fitted Poisson or Gamma LightGBM, CatBoost, or XGBoost model, explicitly
+select `engine="tree_path_dependent"` to use the fitted model's training tree
+statistics as the reference. This works with LightGBM and CatBoost native
+categories and uses the single model's default processed feature space.
+
+```python
+report = fitted.explain(scoring_data, prediction_type="response")
+values = report.shap(engine="tree_path_dependent", max_samples=500)
+values.plot_waterfall(row=0)
+```
+
+For each row, let `b` be its link baseline and `g` its link prediction, both
+including the row's scoring exposure and offset. As in
+`weighted_member_shap(prediction_type="response")`, the engine sets the response
+baseline to `exp(b)` and multiplies each signed link contribution by
+`(exp(g) - exp(b)) / (g - b)`, using `exp(b)` when the two link scores coincide.
+This allocates the response difference using the link-scale SHAP shares.
+The report sums one-hot indicator contributions for display and retains fitted
+components as their own features.
+
+The engine uses `max_samples`, summary `weights`, and the report's
+`batch_size`. Any supplied `background` is ignored. Use
+`report.inspect_shap(engine="tree_path_dependent")` to check eligibility.
+
+### Empirical-background explanations
+
 Fixed weights alone do not make a Poisson/Gamma boosted blend eligible. Native
 Tree SHAP explains raw/link scores, whereas the blend averages exponentiated
 response predictions. Summing weighted raw-score contributions does not explain
@@ -303,12 +331,13 @@ for index, member_values in members.items():
     member_values.export(f"output/member_{index}_shap")
 ```
 
-This returns a dictionary of independent `ShapResult` objects. PCA/PLS outputs
-stay component coordinates. Native categorical/grouped one-hot restrictions
-still apply; `engine="tree"` raises, while `engine="auto"` can fall back to
-permutation for a member. These are member raw/link explanations, not an
-attribution of the final response blend. Each result records its member index,
-framework, coordinates, and scale.
+This returns a dictionary of independent link-scale `ShapResult` objects.
+PCA/PLS outputs stay component coordinates. The interventional `engine="tree"`
+requires compatible numeric model inputs. With `engine="auto"`, a member can
+fall back to permutation. For separate rescaled response contributions from
+boosted members with native categories, call
+`report.member_shap(engine="tree_path_dependent", prediction_type="response")`.
+Each result records its member index, framework, coordinates, and scale.
 
 Compatible Tree SHAP removes permutation sampling noise while preserving the
 same attribution target. Background sampling uncertainty remains. Switching to
@@ -575,6 +604,7 @@ PDP/ICE predictions still use all selected rows as the reference population.
 | --- | --- |
 | `fitted.explain(data, ...)` | `background=None`, `prediction_type="response"`, `seed=42`, `batch_size=1024`, `progress_callback=None`, `should_stop=None`, `shap_kwargs=None` |
 | `report.shap(...)` | `engine="auto"`, `max_background=100`, `max_samples=None`, `n_permutations=20`, `n_repeats=1`, `weights=None`, `optimize="auto"`, `cache_max_rows=10000` |
+| `report.shap(engine="tree_path_dependent", ...)` | Single boosted model on the response scale in processed space. Uses fitted tree paths, `max_samples`, and `weights`. |
 | `report.inspect_shap(...)` | Same options/defaults as `shap`; inspect structural eligibility and nominal work |
 | `report.member_shap(...)` | `prediction_type="link"`, `feature_space="processed"`, plus `shap` options |
 | `report.weighted_member_shap(...)` | `prediction_type="link"` or `"response"`, `max_samples=1000`, `weights=None`, `group_one_hot=True`, `n_threads=None`; fixed boosted blends only; model-specific tree-path references |

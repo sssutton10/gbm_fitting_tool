@@ -637,7 +637,11 @@ for absent features. Boosted Poisson/Gamma response blends still need permutatio
 SHAP: native raw/link contributions do not explain averages of exponentiated
 predictions. `report.member_shap(engine="tree", prediction_type="link", ...)`
 provides separate member diagnostics where supported, retaining each member's
-processed component coordinates. These do not explain the final blend.
+processed component coordinates. To get separate rescaled response
+contributions from boosted members with native categories, use
+`report.member_shap(engine="tree_path_dependent", prediction_type="response")`.
+Each member uses its own fitted tree statistics as the reference. See the
+[single-model tree-path guide](explanations.md#tree-path-response-contributions-for-a-single-model).
 
 For an aggregated fast diagnostic of a fixed boosted blend, explicitly select
 `report.weighted_member_shap(max_samples=1000, n_threads=8)` on an 8-core machine.

@@ -266,9 +266,9 @@ class FittedPipeline:
             scoring. Do not pass encoded matrices or ``fitted.train_data``.
             Targets are not used to calculate explanations.
         background : ModelData, optional
-            Original reference population for shap()/member_shap(). May equal
-            data. PDP, ICE, ALE, and the ensemble weighted_member_shap()
-            diagnostic do not use it.
+            Original reference population for interventional and permutation
+            SHAP. May equal data. Tree-path-dependent SHAP uses fitted tree
+            statistics. PDP, ICE, and ALE do not use the background.
         prediction_type : {'response', 'rate', 'link'}, default='response'
             Prediction scale to explain. Response includes row exposure where
             applicable; rate removes it for Poisson models. Link is log final
@@ -296,7 +296,8 @@ class FittedPipeline:
             cache_max_rows. A supplied mapping
             computes SHAP immediately and sets defaults for future SHAP calls.
             An empty mapping uses SHAP defaults, including all data rows. None
-            keeps construction lazy. Background is required for eager SHAP.
+            keeps construction lazy. Only the tree-path-dependent engine can
+            compute SHAP without a background.
 
         Returns
         -------

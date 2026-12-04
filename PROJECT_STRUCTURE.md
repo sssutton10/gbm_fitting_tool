@@ -1506,11 +1506,15 @@ values = explanations.shap(max_samples=20, max_background=20, n_permutations=2)
 values.export("output/explanations/shap")
 ```
 
-The same calls work on `EnsembleResult`. Final-prediction `.shap()` requires an
-explicit reference population and optional SHAP installation; PDP/ICE/ALE need
-neither. Outcome values are not scored. `member_shap()` returns separate member
-results. `weighted_member_shap()` is an explicit fast fixed boosted-blend
-diagnostic using model-specific tree-path references without a background.
+The same calls work on `EnsembleResult`. SHAP uses the optional `explain` extra.
+The default engine requires an explicit reference population. Single Poisson or
+Gamma boosted models also support
+`fitted.explain(original_population).shap(engine="tree_path_dependent")` in
+processed space on the response scale. It uses fitted tree statistics as the
+reference and supports native categorical splits. PDP, ICE, and ALE use the core
+dependencies. `member_shap()` returns separate member results.
+`weighted_member_shap()` uses model-specific tree-path references for a fixed
+boosted blend.
 
 The adapter in `explanation/adapter.py` constructs a common feature space of
 whole raw categorical variables, unchanged numeric inputs, and processed reducer
@@ -1531,7 +1535,9 @@ Every result checks reference plus contributions against its selected-scale
 prediction. Two-variable PDP shows a joint response surface; two-variable numeric
 ALE removes lower-order effects. Nominal categorical ALE is unsupported.
 
-`weighted.py` combines signed native LightGBM/XGBoost/CatBoost SHAP values and
+`weighted.py` supplies the native input conversion, link reconstruction checks,
+and response rescaling used by both tree-path diagnostics. It combines signed
+native LightGBM/XGBoost/CatBoost SHAP values and
 baselines using fixed blend weights, with zero for absent coordinates. One-hot
 columns are display-grouped, and components stay member-qualified even when names
 match across fitted bases. The default target is the weighted sum of context-free

@@ -38,6 +38,63 @@ def native_blend(data):
     return EnsemblePipeline(members, blend_weights=[.5, .3, .2]).run()
 
 
+@pytest.mark.parametrize("backend, objective", [
+    ("lightgbm", "poisson"),
+    ("catboost", "gamma"),
+    ("xgboost", "poisson"),
+])
+def test_single_tree_path_response_matches_native_member(backend, objective):
+    pytest.importorskip(backend)
+    data = portfolio(objective)
+    category_effect = data.features["region"].replace_strict({"A": 1., "B": 2., "C": 4., "D": 8.})
+    data = replace(data, target=data.target * category_effect)
+    if backend == "lightgbm":
+        recipe = ModelRecipe(LightGBMModel(), params=dict(
+            n_estimators=8, num_threads=1, min_data_in_leaf=2, max_cat_to_onehot=10, verbosity=-1))
+    elif backend == "catboost":
+        recipe = ModelRecipe(CatBoostModel(), params=dict(iterations=8, depth=3, thread_count=1))
+    else:
+        recipe = ModelRecipe(XGBoostModel(), encoder=OneHotEncoder(),
+                             params=dict(n_estimators=8, max_depth=3, nthread=1))
+    fitted = recipe.fit(data)
+    scoring = replace(data, offset=pl.Series(np.linspace(-.5, .5, data.n_rows)),
+                      exposure=pl.Series(np.linspace(.5, 2, data.n_rows)) if objective == "poisson" else None)
+    engine = "tree_path_dependent"
+    report = fitted.explain(scoring, batch_size=3, shap_kwargs=dict(engine=engine, max_samples=9))
+    result = report.shap()
+    assert report.shap() is result
+    assert report.inspect_shap()["selected_engine"] == engine
+    assert report.inspect_shap()["background_rows"] == 0
+    assert result.settings["perturbation"] == engine
+    assert result.settings["background_indices"] is None
+    assert result.settings["prediction_type"] == "response"
+    np.testing.assert_allclose(result.predictions["prediction"],
+                               fitted.predict(scoring).to_numpy()[result.settings["row_indices"]])
+    predictions = result.predictions["prediction"].to_numpy()
+    np.testing.assert_allclose(predictions - result.predictions["residual"].to_numpy(),
+                               predictions, rtol=1e-6, atol=1e-6)
+    assert result.contributions.filter(pl.col("feature") == "region")["contribution"].abs().max() > 0
+
+    blend = EnsemblePipeline([fitted], blend_weights=[1.]).run()
+    expected = blend.explain(scoring).weighted_member_shap(prediction_type="response", max_samples=9)
+    np.testing.assert_allclose(result.predictions["base_value"], expected.predictions["base_value"], atol=2e-6)
+    for feature in report.feature_names:
+        np.testing.assert_allclose(
+            result.contributions.filter(pl.col("feature") == feature)["contribution"],
+            expected.contributions.filter(pl.col("feature") == feature)["contribution"],
+            atol=2e-6)
+
+    with_background = fitted.explain(scoring, background=data).shap(engine=engine, max_samples=9)
+    np.testing.assert_allclose(with_background.contributions["contribution"],
+                               result.contributions["contribution"], atol=2e-6)
+    with pytest.raises(ValueError, match="Supply background"):
+        report.shap(engine="auto")
+    with pytest.raises(ValueError, match="prediction_type='response'"):
+        fitted.explain(scoring, prediction_type="link").shap(engine=engine)
+    with pytest.raises(ValueError, match="requires a single model"):
+        blend.explain(scoring).shap(engine=engine)
+
+
 @pytest.mark.parametrize("objective", ["poisson", "gamma"])
 def test_native_weighted_mixed_pca_categories_and_subset_reconstruction(objective, tmp_path):
     pytest.importorskip("shap")

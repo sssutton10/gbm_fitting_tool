@@ -16,6 +16,9 @@ from .adapter import PredictionAdapter
 from .results import EffectResult, ShapResult, _validate_axis_limits
 
 
+_SHAP_ENGINES = ("auto", "tree", "permutation", "tree_path_dependent")
+
+
 def _positive_integer(value, name):
     if isinstance(value, bool) or not isinstance(value, (int, np.integer)) or value < 1:
         raise ValueError(f"{name} must be a positive integer")
@@ -40,8 +43,9 @@ class ExplanationReport:
         Exposure/offset remain fixed for each row; targets are not consulted.
     background : ModelData, optional
         Explicit SHAP reference population, sampled uniformly, independently
-        of population averaging weights. Required for shap()/member_shap(); may
-        equal data. The weighted_member_shap() diagnostic does not use it.
+        of population averaging weights. Required for interventional and
+        permutation SHAP; may equal data. Tree-path diagnostics use fitted
+        tree statistics.
     feature_space : {'auto', 'raw', 'processed'}, default='auto'
         Auto uses raw inputs for ensembles and processed components for single
         models. Raw interventions replay each member's fitted transforms.
@@ -62,7 +66,7 @@ class ExplanationReport:
     shap_kwargs : mapping, optional
         Options for ``shap()``. If supplied (even an empty mapping), compute SHAP
         during construction and retain these options as defaults for later
-        calls. None leaves SHAP lazy. Requires ``background``.
+        calls. None leaves SHAP lazy.
 
     Notes
     -----
@@ -452,16 +456,21 @@ class ExplanationReport:
 
         Parameters
         ----------
-        engine : {'auto', 'tree', 'permutation'}, default='auto'
+        engine : {'auto', 'tree', 'permutation', 'tree_path_dependent'}, default='auto'
             'auto' tries native tree SHAP and falls back to permutation SHAP
             when ineligible. 'tree' requires supported models, compatible numeric
             coordinates, and a compatible prediction scale; otherwise
             raises ValueError. 'permutation' explains the complete prediction
             function and supports raw features and ensembles.
+            'tree_path_dependent' uses fitted tree statistics as the reference
+            for a single boosted model on processed coordinates. It supports
+            native categories and proportionally rescales link contributions
+            to the response scale.
         max_background : int, default=100
             Maximum uniformly sampled background rows, without replacement.
             Background sampling ignores averaging weights. A representative
-            original ``ModelData`` must be supplied to ``explain(background=...)``.
+            original ``ModelData`` must be supplied to ``explain(background=...)``
+            for engines other than 'tree_path_dependent'.
         max_samples : int, optional
             Uniform cap on explained rows, sampled without replacement using the
             report seed. None explains all rows, which can be expensive. Each
@@ -565,19 +574,26 @@ class ExplanationReport:
         bound.apply_defaults()
         options = bound.arguments
         engine = options["engine"]
-        if engine not in {"auto", "tree", "permutation"}:
-            raise ValueError("engine must be auto, tree, or permutation")
+        if engine not in _SHAP_ENGINES:
+            raise ValueError(f"engine must be one of {_SHAP_ENGINES}")
+        tree_path = engine == "tree_path_dependent"
         if not isinstance(options["optimize"], bool) and options["optimize"] != "auto":
             raise ValueError("optimize must be 'auto' or a bool")
         _positive_integer(options["cache_max_rows"], "cache_max_rows")
         n = len(self._rows(options["max_samples"]))
         b = _positive_integer(options["max_background"], "max_background")
-        b = min(b, self.background.n_rows) if self.background is not None else b
+        if tree_path:
+            b = 0
+        elif self.background is not None:
+            b = min(b, self.background.n_rows)
         cycles = _positive_integer(options["n_permutations"], "n_permutations")
         repeats = _positive_integer(options["n_repeats"], "n_repeats")
-        reason = self._tree_reason()
-        selected = (None if engine == "tree" and reason else
-                    "permutation" if engine == "permutation" or reason else "tree")
+        reason = self._tree_path_reason() if tree_path else self._tree_reason()
+        if tree_path:
+            selected = None if reason else engine
+        else:
+            selected = (None if engine == "tree" and reason else
+                        "permutation" if engine == "permutation" or reason else "tree")
         return {"requested_engine": engine, "selected_engine": selected,
                 "tree_eligible": reason is None, "fallback_reason": reason,
                 "eligibility_requires_runtime_validation": True,
@@ -585,14 +601,16 @@ class ExplanationReport:
                 "prediction_type": self.adapter.prediction_type,
                 "feature_space": self.adapter.feature_space,
                 "features": self.feature_names,
-                "feature_grouping": "Original categories remain whole variables",
-                "reference": "Uniform empirical interventional background",
+                "feature_grouping": ("One-hot contributions summed by original feature" if tree_path
+                                     else "Original categories remain whole variables"),
+                "reference": ("Fitted model's training tree paths" if tree_path
+                              else "Uniform empirical interventional background"),
                 "explained_rows": n, "background_rows": b,
                 "nominal_member_row_predictions": (
                     n * repeats * cycles * (2 * len(self.feature_names) + 1) * b * len(self.adapter.members)
                     if selected == "permutation" else None),
                 "optimization_requested": options["optimize"],
-                "optimization_pilot": options["optimize"] == "auto" and n * repeats > 1
+                "optimization_pilot": not tree_path and options["optimize"] == "auto" and n * repeats > 1
                                       and self.adapter.feature_space == "raw"}
 
     def member_shap(self, *, prediction_type="link", feature_space="processed", **kwargs):
@@ -602,7 +620,8 @@ class ExplanationReport:
         final ensemble. Processed PCA/PLS coordinates are retained, never spread
         over source variables. Use engine='tree' to require native support or
         feature_space='raw', engine='permutation' for original-variable effects.
-        Native categorical backend restrictions still apply.
+        Select engine='tree_path_dependent' with prediction_type='response'
+        for rescaled native member contributions, including native categories.
         """
         results = {}
         for index, member in enumerate(self.adapter.members):
@@ -658,12 +677,17 @@ class ExplanationReport:
 
     def _compute_shap(self, *, engine="auto", max_background=100, max_samples=None, n_permutations=20,
              n_repeats=1, weights=None, optimize="auto", cache_max_rows=10000):
-        """SHAP on the selected final prediction scale, with a deliberate background."""
+        """Calculate attributions using the selected engine and its reference."""
         started = perf_counter()
-        if self.background is None:
+        if engine not in _SHAP_ENGINES:
+            raise ValueError(f"engine must be one of {_SHAP_ENGINES}")
+        tree_path = engine == "tree_path_dependent"
+        if tree_path:
+            reason = self._tree_path_reason()
+            if reason:
+                raise ValueError(f"Tree-path-dependent SHAP is ineligible: {reason}")
+        elif self.background is None:
             raise ValueError("Supply background=ModelData to explain() for SHAP")
-        if engine not in {"auto", "tree", "permutation"}:
-            raise ValueError("engine must be auto, tree, or permutation")
         if not isinstance(optimize, bool) and optimize != "auto":
             raise ValueError("optimize must be 'auto' or a bool")
         cache_max_rows = _positive_integer(cache_max_rows, "cache_max_rows")
@@ -675,17 +699,21 @@ class ExplanationReport:
         indices = self._rows(max_samples)
         frame = self.frame[indices.tolist()]
         w = self._weights(weights, indices)
-        self.background.validate_for_prediction()
         cap = _positive_integer(max_background, "max_background")
-        background_indices = np.sort(np.random.default_rng(self.seed).choice(
-            self.background.n_rows, min(cap, self.background.n_rows), replace=False))
         from ins_gbm.data.model_data import slice_model_data
-        background = self.adapter.transform(slice_model_data(self.background, background_indices.tolist()))
+        background_indices = None
+        if not tree_path:
+            self.background.validate_for_prediction()
+            background_indices = np.sort(np.random.default_rng(self.seed).choice(
+                self.background.n_rows, min(cap, self.background.n_rows), replace=False)).tolist()
+            background = self.adapter.transform(slice_model_data(self.background, background_indices))
         cycles = _positive_integer(n_permutations, "n_permutations")
         repeats = _positive_integer(n_repeats, "n_repeats")
         reason = None
         tree = None
-        if engine != "permutation":
+        if tree_path:
+            selected_engine = engine
+        elif engine != "permutation":
             try:
                 tree = self._tree(shap, frame, background, indices)
             except Exception as exc:
@@ -694,11 +722,16 @@ class ExplanationReport:
                 reason = str(exc)
                 if engine == "tree":
                     raise ValueError(f"Native tree SHAP is ineligible: {reason}") from exc
-        selected_engine = "tree" if tree is not None else "permutation"
+        if not tree_path:
+            selected_engine = "tree" if tree is not None else "permutation"
         self._event("shap_engine", engine=selected_engine, requested_engine=engine,
                     fallback_reason=reason, prediction_type=self.adapter.prediction_type,
                     feature_space=self.adapter.feature_space)
-        actual = self._predict(frame, indices)
+        if tree_path:
+            values, baselines, actual = self._tree_path_response(shap, indices.tolist())
+            tree = values, baselines
+        else:
+            actual = self._predict(frame, indices)
         records, predictions = [], []
         if tree is None:
             encoded, reference, decode = self._encode(frame, background)
@@ -754,14 +787,27 @@ class ExplanationReport:
         if tree is not None:
             self._event("shap_progress", repeats * frame.height, repeats * frame.height,
                         elapsed_seconds=perf_counter() - started, estimated_remaining_seconds=0.)
+        reference = "Uniform empirical rows; averaging weights do not alter reference probabilities"
+        diagnostic = {}
+        if tree_path:
+            reference = "Fitted model's training tree paths"
+            diagnostic = dict(
+                display_label="Response contributions rescaled from Tree SHAP",
+                interpretation="Signed link-scale Tree SHAP contributions proportionally rescaled per row.",
+                limitations=[
+                    "Response differences are allocated using link-scale contributions.",
+                    "Summed one-hot contributions represent groups of fitted indicators.",
+                ],
+            )
         settings = self._settings("shap", indices, w, engine=selected_engine, requested_engine=engine,
-                                  fallback_reason=reason, background_indices=background_indices.tolist(),
-                                  background_distribution="Uniform empirical rows; averaging weights do not alter reference probabilities",
+                                  fallback_reason=reason, background_indices=background_indices,
+                                  background_distribution=reference,
                                   n_permutations=cycles, n_repeats=repeats, shap_version=shap.__version__,
                                   optimize=optimize, cache_max_rows=cache_max_rows, cache_statistics=stats,
                                   optimized_selected=optimized, optimization_pilot=pilot,
                                   elapsed_seconds=perf_counter() - started,
-                                  perturbation="interventional", features=self.adapter.names)
+                                  perturbation="tree_path_dependent" if tree_path else "interventional",
+                                  features=self.adapter.names, **diagnostic)
         return ShapResult(pl.DataFrame(records), pl.DataFrame(predictions), frame, settings, w)
 
     def _permutation_row(self, shap, masker, row, reference, decode, source, seed, cycles,
@@ -810,6 +856,58 @@ class ExplanationReport:
             return pl.DataFrame(columns)
 
         return np.column_stack(arrays).astype(float), np.column_stack(references).astype(float), decode
+
+    def _tree_path_reason(self):
+        if self.adapter.ensemble is not None:
+            return "This engine requires a single model; fixed boosted blends have weighted_member_shap()"
+        if self.adapter.prediction_type != "response":
+            return "This engine requires prediction_type='response'"
+        if self.adapter.feature_space != "processed":
+            return "This engine requires feature_space='processed' to explain fitted model coordinates"
+        fitted = self.adapter.members[0].pipeline.fitted_model
+        if fitted.framework not in {"lightgbm", "catboost", "xgboost"} or fitted.objective not in {"poisson", "gamma"}:
+            return "This engine requires a Poisson or Gamma LightGBM, CatBoost, or XGBoost model"
+        return None
+
+    def _tree_path_response(self, shap, indices):
+        from ins_gbm.data.model_data import slice_model_data
+
+        from .weighted import _rescale_to_response, _verified_link_shap
+
+        member = self.adapter.members[0]
+        pipeline = member.pipeline
+        fitted = pipeline.fitted_model
+        if pipeline.preprocessors:
+            # Preserve the plotted component values for batch-sensitive transforms.
+            prepared = slice_model_data(pipeline._prepare_data(self.data), indices)
+        else:
+            prepared = pipeline._prepare_data(slice_model_data(self.data, indices))
+        explainer = shap.TreeExplainer(fitted.model, model_output="raw",
+                                       feature_perturbation="tree_path_dependent",
+                                       feature_names=fitted.feature_names)
+        coordinate_indices = [self.adapter.names.index(member.columns[name][0]) for name in fitted.feature_names]
+        contributions = np.zeros((prepared.n_rows, len(self.adapter.names)))
+        baselines, predictions = np.empty(prepared.n_rows), np.empty(prepared.n_rows)
+        adjustment = None
+        for start in range(0, prepared.n_rows, self.batch_size):
+            stop = min(start + self.batch_size, prepared.n_rows)
+            self._event("shap_tree_path_batch", start, prepared.n_rows)
+            batch = slice_model_data(prepared, list(range(start, stop)))
+            values, base, context_free_link, adjustment = _verified_link_shap(
+                fitted, batch, explainer, adjustment, label="model")
+            scoring_link = context_free_link
+            if batch.exposure is not None or batch.offset is not None:
+                scoring_link = fitted.predict(batch, "link").to_numpy()
+            values, baseline, _ = _rescale_to_response(
+                values, base, context_free_link.astype(float), scoring_link)
+            actual = fitted.predict(batch, "response").to_numpy()
+            if not (np.isfinite(values).all() and np.isfinite(baseline).all() and np.isfinite(actual).all()):
+                raise ValueError("Nonfinite tree-path response explanation")
+            for column, coordinate in enumerate(coordinate_indices):
+                contributions[start:stop, coordinate] += values[:, column]
+            baselines[start:stop] = baseline
+            predictions[start:stop] = actual
+        return contributions, baselines, predictions
 
     def _tree_reason(self):
         """Structural checks shared by inspection and native execution."""

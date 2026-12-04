@@ -344,6 +344,19 @@ and support different PCA bases and PCA/direct-input overlap; only processed
 ensemble coordinates require compatible fitted bases. An explicit SHAP background
 defines the comparison population for final-ensemble explanations.
 
+For a single fitted Poisson or Gamma LightGBM, CatBoost, or XGBoost model, use
+its training tree statistics as the reference for response contributions:
+
+```python
+response = fitted.explain(holdout).shap(engine="tree_path_dependent", max_samples=500)
+response.plot_waterfall(row=0)
+```
+
+This option supports native categories in LightGBM and CatBoost and works without
+a background dataset. It proportionally rescales link-scale contributions to
+the response scale with scoring exposure and offset fixed per row. See the
+[single-model tree-path guide](docs/explanations.md#tree-path-response-contributions-for-a-single-model).
+
 To explain a fixed LightGBM/XGBoost/CatBoost blend using its members' native
 tree-path contributions:
 
