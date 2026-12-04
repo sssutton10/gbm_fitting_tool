@@ -89,13 +89,15 @@ src/ins_gbm/
   `inspect_shap()` previews eligibility; `member_shap()` keeps member scales and
   component coordinates separate from final ensemble attributions. This engine is separate
   from the existing deviance-based permutation-importance diagnostic.
-- `weighted_member_shap()` is an explicit fixed boosted-blend diagnostic, not
-  final-prediction SHAP. It weights signed native log-score values/baselines,
-  sums one-hot columns for display, and retains member-qualified components.
-  Tree-path references are model-specific; scoring exposure/offset are removed.
+- `weighted_member_shap()` uses model-specific tree-path references for fixed
+  boosted blends. It sums one-hot columns for display and retains member-qualified
+  components. The default mode weights signed native values and baselines on
+  the context-free log scale. Response mode rescales each member's signed values
+  per row before weighting and keeps scoring exposure/offset fixed. Its totals
+  reconstruct the public response prediction within numerical tolerance.
   Require supported LightGBM/XGBoost/CatBoost members; no permutation fallback.
   Use fitted native category maps, never infer them from explanation rows.
-  Record limitations in exports and label plots as raw-score diagnostics.
+  Record limitations in exports and label plots with the selected diagnostic.
   `n_threads` optionally sets positive native thread counts for sequential
   members. Use per-call LightGBM/CatBoost knobs and a reusable XGBoost booster
   copy; never mutate shared fitted settings. Current verification callbacks

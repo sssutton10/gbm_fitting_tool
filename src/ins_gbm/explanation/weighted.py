@@ -1,8 +1,4 @@
-"""Explicit aggregation of native member raw-score explanations.
-
-This is a diagnostic with per-member tree-path references, not a replacement
-for SHAP of the final response blend on a common raw-feature/background game.
-"""
+"""Aggregate native tree-path explanations on the link or response scale."""
 
 from dataclasses import replace
 from inspect import signature
@@ -75,9 +71,32 @@ def _threaded_shap(fitted, inputs, model, n_threads):
     return output[:, :-1], output[0, -1:]
 
 
-def weighted_member_shap(report, *, max_samples, weights, group_one_hot, n_threads=None):
+def _rescale_to_response(values, raw_baseline, raw_prediction, scoring_link):
+    """Apply the exponential secant slope to each signed value in a row."""
+    # Compute the link difference before adding context. This preserves small
+    # differences when a large scoring offset shifts both endpoints.
+    difference = raw_prediction - raw_baseline
+    scoring_baseline = scoring_link.astype(float) - difference
+    distance = np.abs(difference)
+    # Using the larger endpoint keeps the input to expm1 nonpositive.
+    relative_slope = np.divide(-np.expm1(-distance), distance,
+                               out=np.ones_like(distance), where=distance != 0)
+    with np.errstate(over="ignore", invalid="ignore"):
+        slope = np.exp(np.maximum(scoring_link, scoring_baseline)) * relative_slope
+        baselines = np.exp(scoring_baseline)
+        # Match the wrappers' exp precision and the blend's member input dtype.
+        predictions = np.exp(scoring_link).astype(FIT_DTYPE)
+        contributions = values * slope[:, None]
+    return contributions, baselines, predictions
+
+
+def weighted_member_shap(report, *, max_samples, weights, group_one_hot, n_threads=None,
+                         prediction_type="link"):
     if type(report.adapter.ensemble) is not FittedBlendingEnsemble:
         raise ValueError("weighted_member_shap requires a fixed-weight blend, not stacking or a single model")
+    if prediction_type not in ("link", "response"):
+        raise ValueError("weighted_member_shap prediction_type must be 'link' or 'response'")
+    response = prediction_type == "response"
     if not isinstance(group_one_hot, bool):
         raise ValueError("group_one_hot must be a bool")
     if n_threads is not None:
@@ -185,8 +204,9 @@ def weighted_member_shap(report, *, max_samples, weights, group_one_hot, n_threa
                 raise ValueError(f"Native raw SHAP reconstruction failed for member {index}")
             # Match the wrapper's context-free intercept convention (XGBoost
             # training base margins can replace the native learned intercept).
-            actual = fitted.predict_fn(replace(batch, exposure=None, offset=None), "link",
-                                       **verification_kwargs).to_numpy().astype(float)
+            context_free_link = fitted.predict_fn(replace(batch, exposure=None, offset=None), "link",
+                                                  **verification_kwargs).to_numpy()
+            actual = context_free_link.astype(float)
             delta = actual - native
             if adjustment is None:
                 adjustment = float(delta[0])
@@ -195,11 +215,18 @@ def weighted_member_shap(report, *, max_samples, weights, group_one_hot, n_threa
             baseline = float(base[0]) + adjustment
             if not np.isfinite(values).all() or not np.isfinite(actual).all() or not np.isfinite(baseline):
                 raise ValueError(f"Nonfinite native raw explanation for member {index}")
+            member_bases.append(baseline)
+            if response:
+                scoring_link = context_free_link
+                if batch.exposure is not None or batch.offset is not None:
+                    scoring_link = fitted.predict_fn(batch, "link", **verification_kwargs).to_numpy()
+                values, baseline, actual = _rescale_to_response(values, baseline, actual, scoring_link)
+                if not (np.isfinite(values).all() and np.isfinite(actual).all() and np.isfinite(baseline).all()):
+                    raise ValueError(f"Nonfinite response-scale explanation for member {index}")
             for j, name in enumerate(fitted.feature_names):
                 contributions[mapping[name]][start:stop] += weight * values[:, j]
             baselines[start:stop] += weight * baseline
-            predictions[start:stop] += weight * actual
-            member_bases.append(baseline)
+            predictions[start:stop] += weight * actual.astype(float, copy=False)
         member_settings.append(dict(member_index=index, framework=fitted.framework,
                                     n_threads=n_threads, verification_thread_control=verification_control,
                                     weight=float(weight), coordinate_mapping=mapping,
@@ -212,22 +239,43 @@ def weighted_member_shap(report, *, max_samples, weights, group_one_hot, n_threa
     matrix = np.column_stack([contributions[n] for n in names])
     residual = predictions - baselines - matrix.sum(axis=1)
     if not np.allclose(predictions, baselines + matrix.sum(axis=1), atol=1e-6, rtol=2e-5):
-        raise ValueError("Weighted member raw-score reconstruction failed")
+        scale = "response-scale" if response else "raw-score"
+        raise ValueError(f"Weighted member {scale} reconstruction failed")
     limits = [
-        "Explains sum(weight * member context-free log score), not the final response blend or log(final blend).",
-        "Fixed blend weights do not reflect row-specific response-scale influence; opposing signed effects can cancel.",
         "Tree-path references are model-specific; this is not common-background raw-feature ensemble SHAP.",
         "Summed one-hot contributions are display groups, not SHAP with the original category masked as one player.",
         "Components remain member-qualified; raw inputs through PCA/other transforms are not attributed to source features.",
-        "Scoring exposure and offset are excluded; fitted model parameters still reflect training context.",
     ]
+    if response:
+        units = "severity" if report.adapter.objective == "gamma" else (
+            "expected count" if selected.exposure is not None else "frequency rate")
+        output_settings = dict(
+            prediction_type="response", units=units, explanation_target="weighted_member_response",
+            display_label="Rescaled weighted member contributions", score_label="Prediction",
+            context="Scoring exposure and offset fixed per row during rescaling",
+            interpretation="Signed native member contributions proportionally rescaled per row before weighting.",
+        )
+        limits = [
+            "Proportional rescaling allocates the response difference using the member's log-score contributions.",
+            "Opposing signed contributions can cancel within and across members.",
+            *limits,
+        ]
+    else:
+        output_settings = dict(
+            prediction_type="weighted_member_raw", units="weighted member log score (not final blend)",
+            explanation_target="weighted_member_raw", display_label="Weighted member raw-score diagnostic",
+            score_label="Diagnostic score", context="Scoring exposure and offset excluded",
+            interpretation="Weighted signed native member contributions; see limitations. Not causal effects.",
+        )
+        limits = [
+            "Explains sum(weight * member context-free log score), not the final response blend or log(final blend).",
+            "Fixed blend weights do not reflect row-specific response-scale influence; opposing signed effects can cancel.",
+            *limits,
+            "Scoring exposure and offset are excluded; fitted model parameters still reflect training context.",
+        ]
     settings = report._settings(
-        "weighted_member_shap", indices, summary_weights,
-        prediction_type="weighted_member_raw", units="weighted member log score (not final blend)",
-        explanation_target="weighted_member_raw", display_label="Weighted member raw-score diagnostic",
-        score_label="Diagnostic score", context="Scoring exposure and offset excluded",
+        "weighted_member_shap", indices, summary_weights, **output_settings,
         feature_space="member_processed", feature_metadata=metadata, features=names,
-        interpretation="Weighted signed native member contributions; see limitations. Not causal effects.",
         engine="tree", perturbation="tree_path_dependent", background_indices=None,
         background_distribution="Model-specific training tree paths; supplied background is not used",
         shap_version=shap.__version__, members=member_settings, blend_weights=blend_weights.tolist(),

@@ -626,14 +626,14 @@ It aligns and weights **signed**
 member log-score contributions, fills absent coordinates with zero, sums one-hot
 indicators for display, and keeps components as `member[0]::ages__pca_1`, etc.
 Different feature subsets, native/one-hot categories, different fitted bases,
-and PCA/direct-input overlap are supported. The target is the weighted sum of
-context-free member log scores, not the arithmetic response blend or its log.
-It uses each member's tree-path reference; no explicit background is used and
-there is no permutation fallback. Scoring exposure/offset are excluded. Fixed
-weights do not measure row-specific response-scale influence, and indicator
-grouping is not a recomputed original-category SHAP game. Only fixed
-LightGBM/XGBoost/CatBoost Poisson/Gamma blends are supported; stackers and Random
-Forest/mixed raw scales raise. See [weighted member diagnostics](explanations.md#weighted-member-raw-score-diagnostic)
+and PCA/direct-input overlap are supported. The default target is the weighted
+sum of context-free member log scores. Set `prediction_type="response"` on
+`weighted_member_shap()` to proportionally rescale each member's contributions
+per row before weighting. Its baseline and contributions reconstruct the
+arithmetic response blend with scoring exposure and offset included.
+Both scales use each member's tree-path reference without an explicit background
+or permutation fallback. The diagnostic supports fixed LightGBM/XGBoost/CatBoost
+Poisson/Gamma blends. See [weighted member diagnostics](explanations.md#weighted-member-raw-score-diagnostic)
 for options, interpretation, and export labels.
 
 `n_threads` controls native threading within each sequential member (None keeps

@@ -32,7 +32,7 @@ def main():
     parser.add_argument("--shap", action="store_true", help="Also calculate SHAP (requires explain extra)")
     parser.add_argument("--native", action="store_true", help="Use a native-categorical LightGBM ensemble member")
     parser.add_argument("--native-threads", type=int, default=None,
-                        help="Native thread count for weighted raw diagnostic (--shap --native)")
+                        help="Native thread count for weighted member diagnostics (--shap --native)")
     args = parser.parse_args()
     if args.native_threads is not None and args.native_threads < 1:
         parser.error("--native-threads must be positive")
@@ -91,19 +91,22 @@ def main():
         pca_report.shap(max_samples=12, max_background=20, n_permutations=2).export(args.output / "pca" / "shap")
 
     if args.shap and args.native:
-        # Explicitly different target: weighted native member log scores,
-        # not final response-blend SHAP. Native categories and PCA may coexist.
+        # Native categories, one-hot indicators, and PCA can coexist in the blend.
         boosted_pca = ModelRecipe(
             model=LightGBMModel(), encoder=OneHotEncoder(),
             params={"n_estimators": 20, "num_threads": 1, "verbosity": -1},
             preprocessing=[PreprocessingStep("ages", PCAReducer(1), ["driver_age", "vehicle_age"])],
         ).fit(training)
         boosted_blend = EnsemblePipeline([second, boosted_pca], blend_weights=[.6, .4]).run()
-        raw = boosted_blend.explain(population).weighted_member_shap(
-            max_samples=12, n_threads=args.native_threads)
+        report = boosted_blend.explain(population)
+        raw = report.weighted_member_shap(max_samples=12, n_threads=args.native_threads)
         print("Weighted member raw-score diagnostic:", raw.summary())
         print("Limitations:", raw.settings["limitations"])
         raw.export(args.output / "weighted_member_raw")
+        response = report.weighted_member_shap(
+            prediction_type="response", max_samples=12, n_threads=args.native_threads)
+        print("Rescaled weighted member contributions:", response.summary())
+        response.export(args.output / "weighted_member_response")
 
     # Compact saved pipelines need explicit explanation/reference data, not a refit.
     fitted.save(str(args.output / "saved_model"))

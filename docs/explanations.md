@@ -391,21 +391,37 @@ aggregation, so opposing member contributions can cancel. Weights are used as
 stored (in inference precision), never renormalized. If they sum to one,
 `exp(D(x))` is a weighted geometric mean of context-free member responses.
 
-This is useful for fast feature ranking, direction, dependence plots, and model
-audits. It does **not** explain `sum(w_m * exp(g_m(x)))`, its logarithm, or the
-public response prediction with exposure/offset. A high-response member can
-have more influence on the arithmetic blend than this fixed-weight log-score
-diagnostic reflects. There is no per-feature conversion of these contributions
-into exact response-blend SHAP values.
+### Response-scale contributions
+
+```python
+response = report.weighted_member_shap(prediction_type="response", n_threads=8)
+response.plot_waterfall(row=0)
+```
+
+For each member and row, let `b` be its link baseline and `g` its link
+prediction, both with the row's scoring exposure and offset applied. The
+response baseline is `exp(b)`. The diagnostic multiplies every signed feature
+contribution in that row by `(exp(g) - exp(b)) / (g - b)`, using `exp(b)` when
+the link difference is zero. It then applies the fitted ensemble weights and
+sums the member results. For each explained row, the baseline plus contributions
+reconstructs `ensemble.predict(scoring_data)` within numerical tolerance, in
+frequency rate, expected count, or severity units. Exposure and offset are fixed
+row context.
+
+This proportional allocation uses each member's log-score Tree SHAP shares.
+For response-scale SHAP with a common empirical background, use
+`report.shap(engine="permutation", ...)` on a response-scale report.
+
+### References and feature grouping
 
 The reference method is deliberately **tree-path-dependent**, using each fitted
 model's training tree statistics, to support native categorical splits without
 permutation SHAP. These references differ by member; the result is not SHAP of
 the ensemble under one common empirical background and one raw-feature game.
-Any `background` passed to `.explain()` is unused. The parent's `prediction_type`,
-`feature_space`, and `shap_kwargs` do not change this method's target or budget.
-Use `.shap(engine="permutation", ...)` for final-ensemble SHAP against a common
-raw-feature background, or `.member_shap(...)` for separate member diagnostics.
+Any `background` passed to `.explain()` is unused. Set `prediction_type` on
+`weighted_member_shap()` to select its scale. The parent's scale, feature space,
+and `shap_kwargs` do not change this method's target or budget.
+Use `.member_shap(...)` for separate member diagnostics.
 
 By default, surviving one-hot column contributions are summed into their
 original variable for display, including indicators that are zero in a row.
@@ -460,7 +476,9 @@ The method requires the `explain` extra and installed member backends. It reject
 single models, stackers/custom combinations, Random Forest response-score
 members, invalid blend weights, and unsupported native output shapes/scales.
 It verifies native reconstruction, the wrapper's context-free intercept
-convention, and weighted-score reconstruction. Native failures raise; there is
+convention, and reconstruction on the selected scale. Response mode also
+scores the wrapper with row context when exposure or offset is provided.
+Native failures raise; there is
 no automatic permutation fallback. Compact newly saved artifacts retain fitted
 LightGBM category maps. Legacy numeric artifacts work; a legacy native-category
 LightGBM artifact without its input adapter requires refitting/resaving rather
@@ -468,15 +486,18 @@ than relearning category codes from scoring rows.
 
 The result is a normal `ShapResult` supporting summaries, segment summaries,
 dependence/importance/beeswarm/waterfall plots, and CSV/JSON/PNG/SVG export.
-`predictions["prediction"]` holds **D(x), not the ensemble response**. Settings
-record `explanation_target="weighted_member_raw"`, the score units, fixed weights,
-member coordinate mappings, references, baselines, intercept adjustments, and
-limitations. Plot titles and axes explicitly identify the raw-score diagnostic;
-the waterfall's final marker says "Diagnostic score".
+With the default `prediction_type="link"`, `predictions["prediction"]` holds
+`D(x)`, `explanation_target` is `"weighted_member_raw"`, and the waterfall
+marker reads “Diagnostic score.” With `prediction_type="response"`, the column
+holds the arithmetic blend response, `explanation_target` is
+`"weighted_member_response"`, and the marker reads “Prediction.” Plots and
+exports identify the units, and settings record fixed blend weights, member
+coordinate mappings, tree-path references, raw baselines, intercept adjustments,
+and limitations.
 
-The standalone demo includes this diagnostic when run with `--shap --native`.
+The standalone demo includes both scales when run with `--shap --native`.
 The usage notebook contains an optional three-backend example with mixed PCA
-and direct inputs. To benchmark its different target alongside final-prediction
+and direct inputs. To benchmark the log-score mode alongside final-prediction
 permutation SHAP, run `examples/benchmark_shap.py --include-weighted` with the
 repository Python interpreter; contribution parity is checked only between the
 two final-prediction permutation paths, never across different targets.
@@ -536,7 +557,7 @@ PDP/ICE predictions still use all selected rows as the reference population.
 | `report.shap(...)` | `engine="auto"`, `max_background=100`, `max_samples=None`, `n_permutations=20`, `n_repeats=1`, `weights=None`, `optimize="auto"`, `cache_max_rows=10000` |
 | `report.inspect_shap(...)` | Same options/defaults as `shap`; inspect structural eligibility and nominal work |
 | `report.member_shap(...)` | `prediction_type="link"`, `feature_space="processed"`, plus `shap` options |
-| `report.weighted_member_shap(...)` | `max_samples=1000`, `weights=None`, `group_one_hot=True`, `n_threads=None`; fixed boosted blends only; model-specific tree-path references |
+| `report.weighted_member_shap(...)` | `prediction_type="link"` or `"response"`, `max_samples=1000`, `weights=None`, `group_one_hot=True`, `n_threads=None`; fixed boosted blends only; model-specific tree-path references |
 | `report.pdp(features, ...)` | One/two feature names; `grids=None`, `grid_size=20`, `percentiles=(.05, .95)`, `weights=None`, `max_samples=None` |
 | `report.ice(feature, ...)` | One name; `grid=None`, `grid_size=20`, `percentiles=(.05, .95)`, `centered=False`, `reference=None`, `display_rows=100`, `weights=None`, `max_samples=None` |
 | `report.ale(features, ...)` | One/two numeric names; `bins=None` (20 or 10 per axis), `edges=None`, `weights=None`, `max_samples=None`, `xlim=None` |

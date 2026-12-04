@@ -84,7 +84,8 @@ At a high level, the tool does this:
    pipelines with blending or stacking.
 8. Explain fitted pipelines or final ensembles with SHAP, PDP, ICE, and ALE,
    using original feature data and an explicit reference for final-prediction
-   SHAP. Weighted member raw-score diagnostics use model-specific tree paths.
+   SHAP. Weighted member diagnostics use model-specific tree paths on the
+   log-score or response scale.
 
 The main package is:
 
@@ -1530,14 +1531,16 @@ Every result checks reference plus contributions against its selected-scale
 prediction. Two-variable PDP shows a joint response surface; two-variable numeric
 ALE removes lower-order effects. Nominal categorical ALE is unsupported.
 
-`weighted.py` combines signed native LightGBM/XGBoost/CatBoost log-score SHAP
-values and baselines using fixed blend weights, with zero for absent coordinates.
-One-hot columns are display-grouped; components stay member-qualified even when
-names match across different fitted bases. Its target is the weighted sum of
-member log scores with scoring exposure/offset excluded, not the response blend
-or its logarithm. Per-model tree-path references do not define a common-background
-raw-feature ensemble game. These limitations are stored in settings and visible
-in plot labels. Native failures raise without permutation fallback. Newly saved
+`weighted.py` combines signed native LightGBM/XGBoost/CatBoost SHAP values and
+baselines using fixed blend weights, with zero for absent coordinates. One-hot
+columns are display-grouped, and components stay member-qualified even when names
+match across fitted bases. The default target is the weighted sum of context-free
+member log scores. Response mode uses the fitted wrapper's scoring link, with
+exposure and offset held fixed, and applies the exponential secant slope to each
+member's signed contributions per row before weighting. The converted baseline
+and contributions reconstruct the public response prediction within numerical
+tolerance. Settings and plot labels identify the scale and model-specific
+tree-path reference. Native failures raise without permutation fallback. Newly saved
 LightGBM models retain their fitted native category input conversion in
 `FittedModel.native_input_fn`; legacy numeric artifacts have a numeric fallback.
 The diagnostic's `n_threads=None` preserves backend defaults; a positive integer

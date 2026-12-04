@@ -344,24 +344,25 @@ and support different PCA bases and PCA/direct-input overlap; only processed
 ensemble coordinates require compatible fitted bases. An explicit SHAP background
 defines the comparison population for final-ensemble explanations.
 
-For a faster, explicitly different diagnostic on a fixed LightGBM/XGBoost/CatBoost
-blend, use:
+To explain a fixed LightGBM/XGBoost/CatBoost blend using its members' native
+tree-path contributions:
 
 ```python
-raw_diagnostic = ensemble.explain(training).weighted_member_shap(max_samples=1000, n_threads=8)
-print(raw_diagnostic.summary())
-print(raw_diagnostic.settings["limitations"])
-raw_diagnostic.export("output/explanations/weighted_member_raw")
+report = ensemble.explain(training)
+response = report.weighted_member_shap(prediction_type="response", max_samples=1000, n_threads=8)
+response.plot_waterfall(row=0)
+response.export("output/explanations/weighted_member_response")
 ```
 
-This weights signed native member **log-score** contributions, inserts zero for
-absent coordinates, and sums one-hot indicators for display. It explains a
-weighted log-score diagnostic, **not the final response blend or its logarithm**.
-PCA components stay member-qualified rather than being redistributed to raw
-features. It uses model-specific tree-path references without a supplied
-background, excludes scoring exposure/offset, and never falls back to permutation.
-Random Forest/mixed native scales and stackers are unsupported. Use `.shap()`
-for the actual final prediction; `.member_shap()` returns separate member results.
+Response mode rescales each member's signed contributions per row before
+weighting. Its baseline and contributions reconstruct `ensemble.predict(training)`
+for the explained rows, with scoring exposure and offset held fixed. The default
+`prediction_type="link"` weights the context-free member log scores.
+
+Both modes use model-specific tree-path references, group one-hot indicators
+for display, and keep PCA components member-qualified. Use `.shap()` for SHAP
+of the final prediction against a common background or `.member_shap()` for
+separate member results.
 `n_threads=8` requests eight native threads per sequential member on an 8-core
 machine; None preserves backend defaults. This is an inference-only setting,
 not a worker count or a process-wide limit on preprocessing pools.

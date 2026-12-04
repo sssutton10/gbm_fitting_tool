@@ -1,4 +1,4 @@
-"""Contracts for weighted member raw-score diagnostics, distinct from final SHAP."""
+"""Contracts for weighted native member attribution on link and response scales."""
 
 from dataclasses import replace
 import json
@@ -72,10 +72,67 @@ def test_native_weighted_mixed_pca_categories_and_subset_reconstruction(objectiv
     other = ensemble.explain(context, background=context, prediction_type="link", batch_size=7)
     np.testing.assert_allclose(other.weighted_member_shap(max_samples=9).contributions["contribution"],
                                grouped.contributions["contribution"], atol=1e-7)
+    for source, expected_units in [
+        (report, "severity" if objective == "gamma" else "frequency rate"),
+        (other, "severity" if objective == "gamma" else "expected count"),
+    ]:
+        response = source.weighted_member_shap(prediction_type="response", max_samples=9)
+        expected = ensemble.predict(source.data).to_numpy()[indices]
+        np.testing.assert_allclose(response.predictions["prediction"], expected, rtol=1e-6)
+        np.testing.assert_allclose(response.predictions["residual"], 0, atol=2e-6)
+        assert response.settings["prediction_type"] == "response"
+        assert response.settings["units"] == expected_units
+
+    response_threaded = other.weighted_member_shap(prediction_type="response", max_samples=9, n_threads=2)
+    np.testing.assert_allclose(response_threaded.contributions["contribution"],
+                               response.contributions["contribution"], atol=2e-6)
+    response_encoded = other.weighted_member_shap(prediction_type="response", max_samples=9, group_one_hot=False)
+    response_region = response_encoded.contributions.filter(pl.col("feature").is_in(indicator_names + ["region"]))
+    response_summed = response_region.group_by("row").agg(pl.col("contribution").sum()).sort("row")
+    np.testing.assert_allclose(response_summed["contribution"],
+                               response.contributions.filter(pl.col("feature") == "region")["contribution"], atol=1e-7)
     ensemble.save(str(tmp_path / "ensemble"))
     restored = load_ensemble(str(tmp_path / "ensemble"))
     loaded = restored.explain(data, batch_size=7).weighted_member_shap(max_samples=9)
     np.testing.assert_allclose(loaded.contributions["contribution"], grouped.contributions["contribution"], atol=1e-7)
+    restored_response = restored.explain(context, batch_size=7).weighted_member_shap(
+        prediction_type="response", max_samples=9)
+    np.testing.assert_allclose(restored_response.contributions["contribution"],
+                               response.contributions["contribution"], atol=1e-7)
+
+
+def test_response_rescales_each_member_before_weighting():
+    pytest.importorskip("lightgbm")
+    data = portfolio()
+    recipe = ModelRecipe(LightGBMModel(), params=dict(n_estimators=8, num_threads=1,
+                                                     min_data_in_leaf=2, verbosity=-1))
+    members = [recipe.fit(data), recipe.fit(replace(data, target=20 * data.target))]
+    ensemble = EnsemblePipeline(members, blend_weights=[.25, .75]).run()
+    result = ensemble.explain(data).weighted_member_shap(prediction_type="response")
+    expected_base = 0.
+    expected_values = np.zeros(result.contributions.height)
+    for weight, member in zip([.25, .75], members):
+        raw = EnsemblePipeline([member], blend_weights=[1.]).run().explain(data).weighted_member_shap()
+        baseline = raw.predictions["base_value"].to_numpy()
+        difference = raw.predictions["prediction"].to_numpy() - baseline
+        slope = np.exp(baseline) * np.divide(np.expm1(difference), difference,
+                                            out=np.ones_like(difference), where=difference != 0)
+        expected_base += weight * np.exp(baseline)
+        row_slopes = slope[raw.contributions["row"].to_numpy()]
+        expected_values += weight * row_slopes * raw.contributions["contribution"].to_numpy()
+    np.testing.assert_allclose(result.predictions["base_value"], expected_base, atol=1e-10)
+    np.testing.assert_allclose(result.contributions["contribution"], expected_values, atol=1e-10)
+
+
+def test_response_rescaling_preserves_cancelling_and_small_signed_effects():
+    from ins_gbm.explanation.weighted import _rescale_to_response
+
+    values = np.array([[.5, -.5], [.5, -.5 + 1e-12], [.5, -.5 - 1e-12]])
+    difference = values.sum(axis=1)
+    contributions, baselines, predictions = _rescale_to_response(values, 0., difference, 2. + difference)
+    np.testing.assert_allclose(contributions, np.exp(2.) * values, rtol=1e-12)
+    np.testing.assert_allclose(baselines, np.exp(2.), rtol=1e-12)
+    np.testing.assert_allclose(baselines + contributions.sum(axis=1), predictions, rtol=1e-7)
 
 
 def test_components_with_same_name_keep_member_bases_separate():
@@ -106,13 +163,18 @@ def test_xgboost_training_margin_and_summary_weights():
     no_context = replace(data, exposure=None, offset=None)
     np.testing.assert_allclose(result.predictions["prediction"], fitted.predict(no_context, "link").to_numpy()[selected], atol=2e-6)
     np.testing.assert_allclose(result.weights, np.arange(1, 81)[selected])
+    response = ensemble.explain(data, batch_size=5).weighted_member_shap(prediction_type="response", max_samples=8)
+    np.testing.assert_allclose(response.predictions["prediction"], ensemble.predict(data).to_numpy()[selected], rtol=1e-6)
+    np.testing.assert_allclose(response.predictions["residual"], 0, atol=2e-6)
 
 
 def test_raw_diagnostic_exports_and_plot_labels(tmp_path):
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
-    result = native_blend(portfolio()).explain(portfolio()).weighted_member_shap()
+    data = portfolio()
+    report = native_blend(data).explain(data)
+    result = report.weighted_member_shap()
     result.export(tmp_path)
     metadata = json.loads((tmp_path / "settings.json").read_text())
     assert metadata["explanation_target"] == "weighted_member_raw"
@@ -127,6 +189,15 @@ def test_raw_diagnostic_exports_and_plot_labels(tmp_path):
         assert "raw-score diagnostic" in fig.axes[0].get_title()
         plt.close(fig)
 
+    response = report.weighted_member_shap(prediction_type="response")
+    response.export(tmp_path / "response")
+    metadata = json.loads((tmp_path / "response" / "settings.json").read_text())
+    assert metadata["explanation_target"] == "weighted_member_response"
+    waterfall = response.plot_waterfall()
+    assert waterfall.axes[0].get_title() == "Rescaled weighted member contributions"
+    assert waterfall.axes[0].get_xlabel() == "frequency rate"
+    plt.close(waterfall)
+
 
 def test_invalid_ensemble_options_and_cancellation():
     from ins_gbm.progress import PipelineCancelled
@@ -136,6 +207,8 @@ def test_invalid_ensemble_options_and_cancellation():
     for options in [dict(max_samples=0), dict(group_one_hot=1), dict(weights=[1.])]:
         with pytest.raises(ValueError):
             report.weighted_member_shap(**options)
+    with pytest.raises(ValueError, match="prediction_type must be 'link' or 'response'"):
+        report.weighted_member_shap(prediction_type="rate")
     with pytest.raises(ValueError, match="fixed-weight"):
         ensemble.base_pipelines[0].explain(data).weighted_member_shap()
     forest = ModelRecipe(RandomForestModel(), encoder=OneHotEncoder(),

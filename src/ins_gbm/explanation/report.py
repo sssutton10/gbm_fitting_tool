@@ -574,8 +574,9 @@ class ExplanationReport:
             results[index] = result
         return results
 
-    def weighted_member_shap(self, *, max_samples=1000, weights=None, group_one_hot=True, n_threads=None):
-        """Fast weighted native raw-score diagnostic for a fixed boosted blend.
+    def weighted_member_shap(self, *, max_samples=1000, weights=None, group_one_hot=True, n_threads=None,
+                             prediction_type="link"):
+        """Aggregate model-specific Tree SHAP contributions for a fixed boosted blend.
 
         Uses model-specific tree-path-dependent Tree SHAP, without an explicit
         background. Sums signed contributions and baselines using the fitted
@@ -593,12 +594,14 @@ class ExplanationReport:
         Preprocessing/Polars pools are independent. Fitted model settings are
         unchanged; XGBoost uses a temporary booster copy for an explicit count.
 
-        This explicitly explains the weighted sum of member log scores with
-        scoring exposure/offset removed, not the final arithmetic response blend
-        or its logarithm. Different model-specific path references and indicator
-        grouping do not define a common raw-feature SHAP game. PCA/other fitted
-        component coordinates stay member-qualified, including identical names
-        across different fitted bases; no redistribution to raw sources occurs.
+        ``prediction_type="link"`` (default) explains the weighted sum of member
+        log scores with scoring exposure and offset removed. ``"response"``
+        proportionally rescales each member's signed contributions per row
+        before weighting. Its baseline and contributions sum to the arithmetic
+        blend prediction with scoring exposure and offset fixed per row. Both
+        modes use model-specific path references and display grouping of
+        indicators. PCA and other fitted component coordinates stay
+        member-qualified, including identical names across different fitted bases.
 
         Supports LightGBM, XGBoost and CatBoost Poisson/Gamma fixed blends.
         Mixed raw scales, stacking and custom ensemble combinations raise.
@@ -608,7 +611,8 @@ class ExplanationReport:
         """
         from .weighted import weighted_member_shap
         return weighted_member_shap(self, max_samples=max_samples, weights=weights,
-                                    group_one_hot=group_one_hot, n_threads=n_threads)
+                                    group_one_hot=group_one_hot, n_threads=n_threads,
+                                    prediction_type=prediction_type)
 
     def _compute_shap(self, *, engine="auto", max_background=100, max_samples=None, n_permutations=20,
              n_repeats=1, weights=None, optimize="auto", cache_max_rows=10000):
