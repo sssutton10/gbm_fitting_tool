@@ -459,11 +459,12 @@ class ExplanationReport:
         ----------
         engine : {'auto', 'tree', 'permutation', 'tree_path_dependent'}, default='auto'
             'auto' tries native tree SHAP and falls back to permutation SHAP
-            when ineligible. 'tree' uses fitted tree paths for a single
-            Poisson or Gamma LightGBM or CatBoost model with native categories,
-            processed coordinates, and prediction_type='link'. This explains
-            log scores with scoring exposure and offset removed. Other 'tree'
-            requests require compatible numeric inputs and scale.
+            when ineligible. With processed coordinates and prediction_type='link',
+            'tree' uses fitted tree paths for a single Poisson or Gamma LightGBM
+            or CatBoost model with native categories, or XGBoost with one-hot
+            indicators. This explains log scores with scoring exposure and
+            offset removed. Other 'tree' requests require compatible numeric
+            inputs and scale.
             'permutation' explains the complete prediction function and
             supports raw features and ensembles.
             'tree_path_dependent' uses fitted tree statistics as the reference
@@ -508,8 +509,8 @@ class ExplanationReport:
             Signed contributions for all features, checked predictions/baselines,
             explained samples, settings, and summary/plot/export helpers. Reuses
             the most recent result when effective options match; changed options
-            recalculate it. Results use the requested scale. The native-categorical
-            log diagnostic reports context-free scores on the link scale.
+            recalculate it. Results use the requested scale. The tree-path log
+            diagnostic reports context-free scores on the link scale.
         """
         options = {**self._shap_defaults, **kwargs}
         bound = signature(self._compute_shap).bind(**options)
@@ -631,7 +632,7 @@ class ExplanationReport:
         over source variables. Use engine='tree' to require native support or
         feature_space='raw', engine='permutation' for original-variable effects.
         At link scale, engine='tree' uses context-free tree-path log scores
-        for supported models with native categorical inputs.
+        for native-categorical LightGBM and CatBoost and one-hot encoded XGBoost.
         Select engine='tree_path_dependent' with prediction_type='response'
         for rescaled native member contributions, including native categories.
         """
@@ -889,7 +890,11 @@ class ExplanationReport:
             return False
         member = self.adapter.members[0]
         fitted = member.pipeline.fitted_model
-        if fitted.framework not in {"lightgbm", "catboost"} or fitted.objective not in {"poisson", "gamma"}:
+        if fitted.objective not in {"poisson", "gamma"}:
+            return False
+        if fitted.framework == "xgboost":
+            return any(level is not None for _, level in member.columns.values())
+        if fitted.framework not in {"lightgbm", "catboost"}:
             return False
         categories = getattr(member.pipeline.recipe.model, "categorical_features", "auto")
         return any(

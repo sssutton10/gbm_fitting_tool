@@ -250,15 +250,15 @@ players, references, and scales. Feature subsets may differ: absent features
 receive zero contribution, then signed contributions and baselines are weighted
 and summed. Shared processed component bases are allowed; raw explanations
 through reducers require permutation SHAP. Explicit `engine="tree"` also supports
-the native-categorical log diagnostic below. `engine="auto"` continues to use
+the tree-path log diagnostic below. `engine="auto"` continues to use
 the empirical reference, and `"permutation"` always requests the general engine.
 Results record the selected engine, reference method, and any fallback reason.
 
-### Tree-path log contributions for native categories
+### Tree-path log contributions for categorical features
 
-For a single fitted Poisson or Gamma LightGBM or CatBoost model with native
-categorical inputs, request `engine="tree"` on the link scale in the default
-processed feature space.
+For a single fitted Poisson or Gamma model, request `engine="tree"` on the
+link scale in the default processed feature space. This supports LightGBM and
+CatBoost with native categories and XGBoost with one-hot indicators.
 
 ```python
 report = fitted.explain(scoring_data, prediction_type="link")
@@ -270,7 +270,9 @@ The engine uses fitted tree statistics and reports context-free log scores.
 The baseline and prediction exclude scoring exposure and offset. On the same
 rows, the baseline, prediction, and signed contributions match the default
 `weighted_member_shap()` diagnostic for a blend containing the same model at
-weight one, within numerical tolerance. Any supplied `background=` is ignored.
+weight one, within numerical tolerance. XGBoost's one-hot indicator
+contributions are summed under the original feature name. Any supplied
+`background=` is ignored.
 `report.inspect_shap(engine="tree")` and result settings identify the
 tree-path-dependent method and context-free log target. To explain the scoring
 link against an empirical background, use `engine="permutation"`.
@@ -355,8 +357,8 @@ for index, member_values in members.items():
 This returns a dictionary of independent link-scale `ShapResult` objects.
 PCA/PLS outputs stay component coordinates. `engine="tree"` uses interventional
 Tree SHAP for eligible numeric inputs and the context-free tree-path diagnostic
-for supported native categorical inputs. With `engine="auto"`, a member can
-fall back to permutation. For separate rescaled response contributions from
+for supported native categorical or XGBoost one-hot inputs. With
+`engine="auto"`, a member can fall back to permutation. For separate rescaled response contributions from
 boosted members with native categories, call
 `report.member_shap(engine="tree_path_dependent", prediction_type="response")`.
 Each result records its member index, framework, coordinates, and scale.

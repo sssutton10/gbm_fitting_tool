@@ -100,8 +100,13 @@ def test_single_tree_path_response_matches_native_member(backend, objective):
         blend.explain(scoring).shap(engine=engine)
 
 
-@pytest.mark.parametrize("backend, objective", [("lightgbm", "poisson"), ("catboost", "gamma")])
-def test_single_native_categorical_tree_matches_weighted_log_scores(backend, objective):
+@pytest.mark.parametrize("backend, objective", [
+    ("lightgbm", "poisson"),
+    ("catboost", "gamma"),
+    ("xgboost", "poisson"),
+    ("xgboost", "gamma"),
+])
+def test_single_categorical_tree_matches_weighted_log_scores(backend, objective):
     fitted, data, scoring = single_categorical_model(backend, objective)
     options = dict(engine="tree", max_samples=9)
     report = fitted.explain(scoring, prediction_type="link", batch_size=3)
@@ -117,6 +122,7 @@ def test_single_native_categorical_tree_matches_weighted_log_scores(backend, obj
     assert result.settings["background_rows"] == 0
     assert result.settings["explanation_target"] == preview["explanation_target"]
     assert result.settings["context"] == "Scoring exposure and offset excluded"
+    assert set(result.contributions["feature"]) == {"x", "z", "region"}
 
     blend = EnsemblePipeline([fitted], blend_weights=[1.]).run().explain(scoring)
     weighted = blend.weighted_member_shap(max_samples=9)
@@ -146,12 +152,17 @@ def test_single_native_categorical_tree_matches_weighted_log_scores(backend, obj
     assert blend.member_shap(**options)[0].settings["explanation_target"] == "context_free_link"
 
 
-def test_explicit_tree_preserves_numeric_and_one_hot_behavior():
-    fitted, data, _ = single_categorical_model("lightgbm", "poisson")
+@pytest.mark.parametrize("backend", ["lightgbm", "xgboost"])
+def test_explicit_tree_preserves_numeric_behavior(backend):
+    fitted, data, _ = single_categorical_model(backend, "poisson")
     numeric = fitted.recipe.fit(data, feature_names=["x", "z"])
     report = numeric.explain(data, background=data, prediction_type="link")
     assert report.inspect_shap(engine="tree")["selected_engine"] == "tree"
     assert report.shap(engine="tree", max_samples=3).settings["perturbation"] == "interventional"
+
+
+def test_explicit_tree_preserves_lightgbm_one_hot_behavior():
+    fitted, data, _ = single_categorical_model("lightgbm", "poisson")
     encoded = replace(fitted.recipe, encoder=OneHotEncoder()).fit(data)
     one_hot = encoded.explain(data, background=data, prediction_type="link")
     assert one_hot.inspect_shap(engine="tree")["selected_engine"] is None

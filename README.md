@@ -357,11 +357,12 @@ a background dataset. It proportionally rescales link-scale contributions to
 the response scale with scoring exposure and offset fixed per row. See the
 [single-model tree-path guide](docs/explanations.md#tree-path-response-contributions-for-a-single-model).
 
-For a single LightGBM or CatBoost model with native categories, use
+For a single LightGBM or CatBoost model with native categories, or a one-hot
+encoded XGBoost model, use
 `fitted.explain(holdout, prediction_type="link").shap(engine="tree")` to match
 the default weighted member log diagnostic. This uses the fitted tree paths
 and excludes scoring exposure and offset. See the
-[native-categorical log guide](docs/explanations.md#tree-path-log-contributions-for-native-categories).
+[tree-path log guide](docs/explanations.md#tree-path-log-contributions-for-categorical-features).
 
 To explain a fixed LightGBM/XGBoost/CatBoost blend using its members' native
 tree-path contributions:

@@ -638,8 +638,9 @@ SHAP: native raw/link contributions do not explain averages of exponentiated
 predictions. `report.member_shap(engine="tree", prediction_type="link", ...)`
 provides separate member diagnostics where supported, retaining each member's
 processed component coordinates. For LightGBM and CatBoost members with native
-categories, this uses the fitted tree paths and excludes scoring exposure and
-offset from the log score. To get separate rescaled response
+categories and XGBoost members with one-hot indicators, this uses the fitted
+tree paths and excludes scoring exposure and offset from the log score.
+To get separate rescaled response
 contributions from boosted members with native categories, use
 `report.member_shap(engine="tree_path_dependent", prediction_type="response")`.
 Each member uses its own fitted tree statistics as the reference. See the
