@@ -12,7 +12,7 @@ from tempfile import TemporaryDirectory
 
 from ins_gbm.progress import PipelineCancelled
 
-from .results import _metadata
+from .results import _metadata, _validate_missing_value
 
 
 @contextmanager
@@ -63,13 +63,16 @@ def _calculate_pdps(pdps):
             yield index, feature, pdp
 
 
-def _shap_charts(result, include_dependence, auto_color):
-    yield "importance", "SHAP importance", result.plot_importance
-    yield "beeswarm", "SHAP beeswarm", result.plot_beeswarm
+def _shap_charts(result, include_dependence, auto_color, cap_outliers, missing_value):
+    yield "importance", "SHAP importance", partial(result.plot_importance, cap_outliers=cap_outliers)
+    yield "beeswarm", "SHAP beeswarm", partial(
+        result.plot_beeswarm, cap_outliers=cap_outliers, missing_value=missing_value)
     if include_dependence:
         for index, feature in enumerate(result.samples.columns, 1):
             stem = f"dependence/{_feature_stem(index, feature)}"
-            yield stem, f"SHAP dependence: {feature}", partial(result.plot_dependence, feature, auto_color=auto_color)
+            yield stem, f"SHAP dependence: {feature}", partial(
+                result.plot_dependence, feature, auto_color=auto_color, cap_outliers=cap_outliers,
+                missing_value=missing_value)
 
 
 def _feature_stem(index, feature):
@@ -87,12 +90,13 @@ def _shap_tables(result, detail_tables):
         yield name, getattr(result, name)
 
 
-def export_explanations(result, destination, *, include_dependence, auto_color, pdps=()):
+def export_explanations(result, destination, *, include_dependence, auto_color, pdps=(),
+                        cap_outliers=False, missing_value=None):
     """Export a stored SHAP result with any supplied one-feature PDP results."""
     destination = Path(destination)
-    charts = _shap_charts(result, include_dependence, auto_color)
+    charts = _shap_charts(result, include_dependence, auto_color, cap_outliers, _validate_missing_value(missing_value))
     if destination.suffix.lower() == ".xlsx":
-        _export_workbook(destination, result, charts, pdps)
+        _export_workbook(destination, result, charts, pdps, cap_outliers)
         return
 
     _metadata(destination, result.settings)
@@ -102,7 +106,7 @@ def export_explanations(result, destination, *, include_dependence, auto_color, 
         _save_plot(plot, destination / stem, title)
     for index, feature, pdp in _calculate_pdps(pdps):
         with _continue_on_error(f"PDP export for {feature!r}"):
-            pdp.export(destination / "pdp" / _feature_stem(index, feature))
+            pdp.export(destination / "pdp" / _feature_stem(index, feature), cap_outliers=cap_outliers)
 
 
 class _WorkbookTable:
@@ -167,7 +171,7 @@ def _insert_chart(sheet, row, title, plot, image_path, heading):
     return row
 
 
-def _export_workbook(destination, result, charts, pdps):
+def _export_workbook(destination, result, charts, pdps, cap_outliers):
     try:
         from xlsxwriter import Workbook
     except ImportError as exc:
@@ -199,5 +203,6 @@ def _export_workbook(destination, result, charts, pdps):
                 effects.append((feature, *record) for record in pdp.table.iter_rows())
                 support.append((feature, *record) for record in pdp.support.iter_rows())
                 settings.append(_settings_rows(f"PDP: {feature}", pdp.settings))
-                row = _insert_chart(chart_sheet, row, f"PDP: {feature}", pdp.plot, staging / f"pdp_{index}.png", heading)
+                plot = partial(pdp.plot, cap_outliers=cap_outliers)
+                row = _insert_chart(chart_sheet, row, f"PDP: {feature}", plot, staging / f"pdp_{index}.png", heading)
         workbook_path.replace(destination)

@@ -389,18 +389,33 @@ not a worker count or a process-wide limit on preprocessing pools.
 
 SHAP renders the importance, beeswarm, waterfall, and dependence charts,
 including report exports. `auto_color=True` uses SHAP's approximate
-interaction ranking on dependence plots. Explanation plots automatically cap
-extreme values on applicable axes and heatmap color scales. Pass
-`cap_outliers=False` to see the full range, or set explicit bounds such as
-`ylim=(-0.05, 0.05)` on `plot_dependence()`. Summaries and exported tables
-retain the original values.
+interaction ranking on dependence plots. Explanation plots show the full range
+by default. Pass `cap_outliers=True` to clip extremes or set explicit bounds
+such as `ylim=(-0.05, 0.05)` on `plot_dependence()`.
 
 For a single Excel workbook with aggregate SHAP charts, one-variable PDPs,
-and optional automatically colored SHAP dependence charts, use
-`report.export("output/explanations.xlsx", include_pdp=True, include_dependence=True, auto_color=True)`.
+and optional automatically colored SHAP dependence charts, call
+`explanations.export()`. If a numeric feature uses a missing-value sentinel,
+pass `missing_value` to plot it just below the observed values at a tick labeled
+**Missing**. Exported SHAP samples keep the original feature values.
+
+```python
+# Use the feature name and sentinel from your own data.
+missing = {"prior_claim_count": -999_999_999}
+shap_values.plot_dependence("prior_claim_count", missing_value=missing)
+explanations.export(
+    "output/explanations.xlsx",
+    shap_result=shap_values,
+    include_pdp=True,
+    include_dependence=True,
+    auto_color=True,
+    missing_value=missing,
+)
+```
+
 Install the `excel` extra and supply a SHAP background when building the report,
-or pass a precomputed `shap_result` such as `shap_result=response` from the
-example above. A directory path exports CSV tables and PNG/SVG figures.
+or pass a precomputed `shap_result`. A directory path exports CSV tables and
+PNG/SVG figures with the same plot options.
 
 See the [complete guide](docs/explanations.md) for interpretation, sampling,
 weighting, saved models, output schemas, and troubleshooting. Keep the final

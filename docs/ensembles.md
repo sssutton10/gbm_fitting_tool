@@ -599,6 +599,11 @@ Use the `excel` extra for the workbook or pass a directory for CSV tables,
 JSON settings, and PNG/SVG figures. SHAP renders the attribution charts and
 uses its approximate interaction ranking for dependence plots when
 `auto_color=True`. The PDP curves show average ensemble predictions.
+Plots show the full range by default. Set `cap_outliers=True` to clip extremes
+in the exported figures. If an original input uses a numeric missing-value
+sentinel, pass a mapping such as `missing_value={"vehicle_age": -999_999_999}`
+to the same export call. The dependence plot labels those rows **Missing** and
+the PDP evaluates the observed sentinel as a separate grid point.
 See the [report export guide](explanations.md#export-a-report-with-per-feature-plots).
 
 | Scale | Final quantity explained |

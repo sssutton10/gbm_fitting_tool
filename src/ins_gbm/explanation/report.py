@@ -14,7 +14,8 @@ from ins_gbm.progress import PipelineCancelled, ProgressEvent
 
 from ._tree_shap import _rescale_to_response, _tree_explainer, _verified_link_shap
 from .adapter import PredictionAdapter
-from .results import EffectResult, ShapResult, _validate_axis_limits
+from .results import (EffectResult, ShapResult, _feature_missing_value, _sentinel_at_precision,
+                      _sentinel_mask, _validate_axis_limits, _validate_missing_value)
 
 
 _SHAP_ENGINES = ("auto", "tree", "permutation", "tree_path_dependent")
@@ -167,7 +168,7 @@ class ExplanationReport:
             raise ValueError(f"Unknown diagnostic features: {sorted(unknown)}")
         return names
 
-    def _grid(self, frame, name, grid, grid_size, percentiles):
+    def _grid(self, frame, name, grid, grid_size, percentiles, sentinel):
         metadata = self.adapter.metadata[name]
         if grid is not None:
             values = list(grid)
@@ -176,17 +177,23 @@ class ExplanationReport:
             if len(values) > 30:
                 raise ValueError(f"{name}: more than 30 levels; supply an explicit grid")
         else:
-            values = frame[name].cast(pl.Float64).to_numpy()
-            values = values[_valid_numeric(values)]
-            if not len(values):
+            missing = _sentinel_mask(frame[name].to_numpy(), sentinel)
+            observed = frame[name].cast(pl.Float64).to_numpy()
+            observed = observed[_valid_numeric(observed) & ~missing]
+            if not len(observed) and not missing.any():
                 raise ValueError(f"{name}: no finite nonmissing numeric values")
             if not 0 <= percentiles[0] <= percentiles[1] <= 1:
                 raise ValueError("percentiles must satisfy 0 <= low <= high <= 1")
-            values = np.unique(np.quantile(values, np.linspace(*percentiles, _positive_integer(grid_size, "grid_size")))).tolist()
+            quantiles = np.linspace(*percentiles, _positive_integer(grid_size, "grid_size"))
+            values = np.unique(np.quantile(observed, quantiles)).tolist() if len(observed) else []
+            if missing.any():
+                values.insert(0, sentinel)
         if not values:
             raise ValueError("Grid cannot be empty")
-        if metadata["kind"] == "numeric" and not _valid_numeric(values).all():
-            raise ValueError("Numeric grids must exclude missing values/sentinels")
+        if metadata["kind"] == "numeric":
+            numeric = np.asarray(values, dtype=float)
+            if not (_valid_numeric(numeric) | _sentinel_mask(numeric, sentinel)).all():
+                raise ValueError("Numeric grids must exclude missing values and undeclared sentinels")
         return list(dict.fromkeys(values))
 
     def _intervene(self, frame, changes):
@@ -200,24 +207,45 @@ class ExplanationReport:
         return frame.with_columns(expressions)
 
     def _pdp_ice(self, features, *, method, grids=None, grid_size=20, percentiles=(.05, .95),
-                 weights=None, max_samples=None, centered=False, reference=None, display_rows=100):
+                 weights=None, max_samples=None, centered=False, reference=None, display_rows=100,
+                 missing_value=None):
         names = self._features(features, 1 if method == "ice" else 2)
+        missing_value = _validate_missing_value(missing_value)
         indices = self._rows(max_samples)
         frame = self.frame[indices.tolist()]
         w = self._weights(weights, indices)
         grids = grids or {}
         if set(grids) - set(names):
             raise ValueError("Grid keys must name the requested diagnostic features")
-        axes = [self._grid(frame, n, grids.get(n), grid_size, percentiles) for n in names]
+        sentinels, axes = {}, []
+        for name in names:
+            sentinel = _feature_missing_value(missing_value, name)
+            grid = grids.get(name)
+            if self.adapter.metadata[name]["kind"] == "numeric" and sentinel is not None:
+                stored = _sentinel_at_precision(sentinel, frame[name].to_numpy().dtype)
+                if grid is not None and stored != sentinel:
+                    grid = [stored if value == sentinel else value for value in grid]
+                sentinels[name] = stored
+            axes.append(self._grid(frame, name, grid, grid_size, percentiles, sentinels.get(name)))
         records, supports = [], []
         predictions = []
         # Nearest grid cell provides a consistent empirical support overlay.
         assignments = []
         for name, axis in zip(names, axes):
             if self.adapter.metadata[name]["kind"] == "numeric":
+                sentinel = sentinels.get(name)
                 values = frame[name].cast(pl.Float64).to_numpy()
-                codes = np.argmin(np.abs(values[:, None] - np.asarray(axis, dtype=float)[None, :]), axis=1)
-                codes[~_valid_numeric(values)] = -1
+                missing = _sentinel_mask(frame[name].to_numpy(), sentinel)
+                grid_values = np.asarray(axis, dtype=float)
+                grid_missing = _sentinel_mask(grid_values, sentinel)
+                regular = np.flatnonzero(~grid_missing)
+                codes = np.full(len(values), -1)
+                valid = _valid_numeric(values) & ~missing
+                if regular.size:
+                    distances = np.abs(values[valid, None] - grid_values[regular])
+                    codes[valid] = regular[distances.argmin(axis=1)]
+                if grid_missing.any():
+                    codes[missing] = np.flatnonzero(grid_missing)[0]
             else:
                 codes = np.asarray([axis.index(v) if v in axis else -1 for v in frame[name].to_list()])
             assignments.append(codes)
@@ -238,7 +266,16 @@ class ExplanationReport:
                 records.append({**coordinates, "prediction": float(np.average(pred, weights=w))})
         if method == "ice":
             axis = axes[0]
-            ref_index = (len(axis) // 2 if self.adapter.metadata[names[0]]["kind"] == "numeric" else 0) if reference is None else axis.index(reference)
+            if reference is not None:
+                if (names[0] in sentinels
+                        and reference == _feature_missing_value(missing_value, names[0])):
+                    reference = sentinels[names[0]]
+                ref_index = axis.index(reference)
+            elif self.adapter.metadata[names[0]]["kind"] == "numeric":
+                ordinary = [i for i, value in enumerate(axis) if value != sentinels.get(names[0])]
+                ref_index = ordinary[len(ordinary) // 2] if ordinary else 0
+            else:
+                ref_index = 0
             baseline = predictions[ref_index] if centered else np.zeros(len(indices))
             for value, pred in zip(axis, predictions):
                 records.extend({"row": row, "source_row": int(indices[row]), "value": value,
@@ -248,6 +285,8 @@ class ExplanationReport:
                                   centered=centered, reference=axes[0][ref_index] if method == "ice" and centered else None,
                                   display_rows=_positive_integer(display_rows, "display_rows"),
                                   support_definition="Rows assigned to nearest numeric grid point or exact categorical level")
+        if sentinels:
+            settings["missing_value"] = sentinels
         return EffectResult(pl.DataFrame(records), pl.DataFrame(supports), settings)
 
     def pdp(self, features, **kwargs):
@@ -261,8 +300,8 @@ class ExplanationReport:
         grids : mapping, optional
             Feature name to explicit grid values. Unspecified numeric axes use
             quantiles; categorical axes use all observed levels (at most 30
-            unless an explicit grid is supplied). Numeric grids exclude missing
-            values and the library missing-value sentinel.
+            unless an explicit grid is supplied). By default, numeric grids
+            exclude missing values and the library missing-value sentinel.
         grid_size : int, default=20
             Number of quantiles per automatic numeric axis before deduplication.
             Two automatic axes can require grid_size squared population passes.
@@ -281,6 +320,10 @@ class ExplanationReport:
             Shared ICE option; has no effect on PDP predictions.
         display_rows : int, default=100
             Shared ICE plotting option; has no effect on the PDP calculation.
+        missing_value : number or mapping, optional
+            Numeric sentinel or feature-to-sentinel mapping. A sentinel
+            observed in the sample gets its own automatic grid point instead
+            of influencing numeric quantiles.
 
         Returns
         -------
@@ -320,6 +363,10 @@ class ExplanationReport:
         display_rows : int, default=100
             Maximum curves shown by ``plot()``, sampled using the report seed.
             All calculated curves remain in the result table.
+        missing_value : number or mapping, optional
+            Numeric sentinel or feature-to-sentinel mapping. A sentinel
+            observed in the sample gets its own automatic grid point instead
+            of influencing numeric quantiles.
 
         Returns
         -------
@@ -330,7 +377,8 @@ class ExplanationReport:
         """
         return self._pdp_ice(feature, method="ice", grids={feature: grid} if grid is not None else None, **kwargs)
 
-    def ale(self, features, *, bins=None, edges=None, weights=None, max_samples=None, xlim=None):
+    def ale(self, features, *, bins=None, edges=None, weights=None, max_samples=None, xlim=None,
+            missing_value=None):
         """Calculate numeric accumulated local effects within observed bins.
 
         Parameters
@@ -361,6 +409,9 @@ class ExplanationReport:
             effects, centering, or support. Two-feature ALE does not support xlim.
             This zoom cannot add detail absent from the calculated bins; supply
             explicit edges if more resolution near zero is needed.
+        missing_value : number or mapping, optional
+            Numeric sentinel or feature-to-sentinel mapping. Matching rows
+            are excluded before binning.
 
         Returns
         -------
@@ -371,6 +422,7 @@ class ExplanationReport:
         """
         names = self._features(features)
         xlim = _validate_axis_limits(xlim, "xlim")
+        missing_value = _validate_missing_value(missing_value)
         if xlim is not None and len(names) != 1:
             raise ValueError("xlim requires a one-feature numeric plot")
         if set(edges or {}) - set(names):
@@ -382,7 +434,8 @@ class ExplanationReport:
         w = self._weights(weights, indices)
         valid = np.ones(len(indices), dtype=bool)
         for name in names:
-            valid &= _valid_numeric(frame[name].cast(pl.Float64).to_numpy())
+            values = frame[name].to_numpy()
+            valid &= _valid_numeric(values) & ~_sentinel_mask(values, _feature_missing_value(missing_value, name))
         excluded = int((~valid).sum())
         indices, w = indices[valid], w[valid]
         frame = self.frame[indices.tolist()]
@@ -447,6 +500,8 @@ class ExplanationReport:
                                   excluded_missing_rows=excluded, centered=True,
                                   centering="Weighted mean of bin-center effects is zero",
                                   order=len(names), xlim=xlim)
+        if missing_value is not None:
+            settings["excluded_missing_value"] = missing_value
         return EffectResult(pl.DataFrame(records), pl.DataFrame(support), settings)
 
     def shap(self, **kwargs):
@@ -529,7 +584,7 @@ class ExplanationReport:
         return result
 
     def export(self, destination, *, include_pdp=False, include_dependence=False, auto_color=False,
-               shap_kwargs=None, pdp_kwargs=None, shap_result=None):
+               shap_kwargs=None, pdp_kwargs=None, shap_result=None, cap_outliers=False, missing_value=None):
         """Export SHAP summary plots and optional one-feature plots for this report.
 
         A directory receives CSV, JSON, PNG and SVG files. A path ending in
@@ -540,6 +595,11 @@ class ExplanationReport:
         ``include_dependence`` adds a SHAP dependence plot per explained feature.
         Set ``auto_color=True`` to use SHAP's approximate interaction ranking.
         Ensemble PDPs and default SHAP use the ensemble's combined predictions.
+        Set ``cap_outliers=True`` to clip extreme values on applicable charts.
+        ``missing_value`` accepts a finite numeric sentinel or a mapping keyed
+        by feature name. It applies to SHAP charts and optional PDP grids and
+        plots in both export formats. Set ``pdp_kwargs["missing_value"]`` to
+        override the value used for PDPs.
 
         ``shap_kwargs`` are passed to ``shap()``. Alternatively, pass a stored
         ``shap_result`` from this report, such as a weighted member diagnostic.
@@ -553,9 +613,11 @@ class ExplanationReport:
             raise ValueError("Specify either shap_result or shap_kwargs")
         if shap_result is not None and not isinstance(shap_result, ShapResult):
             raise TypeError("shap_result must be a ShapResult")
+        missing_value = _validate_missing_value(missing_value)
         pdps = ()
         if include_pdp:
             options = dict(pdp_kwargs or {})
+            options.setdefault("missing_value", missing_value)
             grids = options.pop("grids", None) or {}
             features = self.feature_names
             if set(grids) - set(features):
@@ -567,7 +629,7 @@ class ExplanationReport:
         if shap_result is None:
             shap_result = self.shap(**(shap_kwargs or {}))
         export_explanations(shap_result, destination, include_dependence=include_dependence,
-                            auto_color=auto_color, pdps=pdps)
+                            auto_color=auto_color, pdps=pdps, cap_outliers=cap_outliers, missing_value=missing_value)
 
     def inspect_shap(self, **kwargs):
         """Inspect engine eligibility and nominal work without computing SHAP.

@@ -426,32 +426,64 @@ Importance and beeswarm feature rankings use the report's averaging weights.
 The beeswarm uses SHAP's feature color scale for numeric values and neutral
 dots for categories.
 
-Explanation figures automatically cap isolated extremes outside three
-interquartile ranges from the outer quartiles. Caps apply to the contribution
-axis in SHAP beeswarms and importance charts, both numeric axes in SHAP
-dependence and one-feature effect plots, and the color scale in two-feature
-PDP and ALE heatmaps. Categorical effect plots keep every category and cap the
-effect axis. Capped axes say **Outliers clipped** and capped color bars show
-extensions. Waterfalls display the complete path from the baseline to the
-prediction by default.
+Explanation figures show the full range by default. Pass `cap_outliers=True`
+to clip isolated extremes outside three interquartile ranges from the outer
+quartiles. Capped axes say **Outliers clipped** and capped heatmap color bars
+show extensions.
 
-Pass `cap_outliers=False` to show the full range. Use `(lower, upper)` to
-override an axis. Either bound can be `None` to let Matplotlib choose that end.
-`(None, None)` restores the full range on that axis alone.
+| Plot | Explicit limits | Scope of `cap_outliers=True` |
+| --- | --- | --- |
+| SHAP importance and beeswarm | `xlim` | Contribution axis |
+| SHAP waterfall | `xlim` | The full baseline-to-prediction path is shown by default |
+| SHAP dependence | `xlim` for numeric features, `ylim` for contributions | Numeric axes |
+| One-feature PDP, ICE, or ALE | `xlim` for numeric features, `ylim` for predictions or effects | Numeric axes |
+| Two-feature PDP or ALE | Automatic feature axes | Effect color scale |
+
+Supply `(lower, upper)` to override an axis. Either bound can be `None` for
+automatic scaling on that end. On a supported axis, `(None, None)` restores its
+full range even with `cap_outliers=True` or a stored ALE limit.
 
 ```python
-values.plot_dependence("driver_age", ylim=(-0.05, 0.05))
-values.plot_dependence("driver_age", xlim=(None, None))
-values.plot_beeswarm(xlim=(-0.05, 0.05))
-values.plot_importance(xlim=(None, 0.05))
-values.plot_waterfall(row=0, xlim=(0.0, 0.5))
+importance.plot_dependence("driver_age", ylim=(-0.05, 0.05))
+importance.plot_dependence("driver_age", xlim=(None, None), cap_outliers=True)
+importance.plot_beeswarm(xlim=(-0.05, 0.05))
+importance.plot_importance(xlim=(None, 0.05))
+importance.plot_waterfall(row=0, xlim=(0.0, 0.5))
 report.ice("driver_age").plot(ylim=(None, 0.5))
-report.pdp(["driver_age", "vehicle_age"]).plot(cap_outliers=False)
+report.pdp(["driver_age", "vehicle_age"]).plot(cap_outliers=True)
 ```
 
-Display caps also apply to figures in directory and Excel exports. Summaries
-and exported data tables use the original values. Beeswarm packing uses bounded
-display values when the contribution axis is capped.
+Directory and Excel exports also accept `cap_outliers=True`. Beeswarm packing
+uses bounded display values when the contribution axis is capped.
+
+### Plotting numeric missing-value sentinels
+
+Pass `missing_value` as one finite number for all applicable numeric features
+or a mapping keyed by the names in `report.feature_names`. Use a mapping when
+only certain columns use a sentinel or when the codes differ by column.
+Dependence and one-feature effect plots place matching values just below the
+lowest nonmissing coordinate and label the tick **Missing**. Two-feature effect
+plots label matching grid entries **Missing**. Beeswarms use a neutral color
+and waterfalls use a missing-value label. SHAP summaries, samples, and stored
+contributions retain their original values.
+
+```python
+# Substitute a numeric feature from your report.
+missing = {"prior_claim_count": -999_999_999}
+importance.plot_dependence("prior_claim_count", missing_value=missing)
+importance.export("output/shap", include_dependence=True, missing_value=missing)
+curve = report.pdp("prior_claim_count", missing_value=missing)
+curve.plot()
+curve.export("output/claim_count_pdp", ylim=(0, None))
+```
+
+When calculating PDP or ICE, `missing_value` gives an observed sentinel its own
+automatic grid point with an exact sentinel support count. The remaining
+numeric quantiles use nonmissing values. Include the sentinel in an explicit
+grid to evaluate it. An existing effect result can use
+`plot(missing_value=...)` or `export(..., missing_value=...)` to relabel matching
+grid points. These calls use the stored grid and predictions. Pass the option
+to `report.ale()` to exclude matching rows before ALE builds its numeric bins.
 
 ## Weighted member raw-score diagnostic
 
@@ -631,9 +663,11 @@ print(curve.support)
 
 At each grid value, the PDP equals the weighted mean of the uncentered ICE
 predictions for the same rows. `display_rows` changes only ICE plotting;
-`max_samples` changes which rows are calculated. Numeric missing values and the
-library sentinel are omitted from automatically generated grids; ordinary
-PDP/ICE predictions still use all selected rows as the reference population.
+`max_samples` changes which rows are calculated. Automatic grids omit numeric
+missing values and the library sentinel by default. PDP/ICE predictions use all
+selected rows as the reference population. See
+[numeric missing-value sentinels](#plotting-numeric-missing-value-sentinels) for
+including a sentinel as a separate grid point.
 
 ## Parameter reference
 
@@ -645,14 +679,15 @@ PDP/ICE predictions still use all selected rows as the reference population.
 | `report.inspect_shap(...)` | Same options/defaults as `shap`; inspect structural eligibility and nominal work |
 | `report.member_shap(...)` | `prediction_type="link"`, `feature_space="processed"`, plus `shap` options |
 | `report.weighted_member_shap(...)` | `prediction_type="link"` or `"response"`, `max_samples=1000`, `weights=None`, `group_one_hot=True`, `n_threads=None`; fixed boosted blends only; model-specific tree-path references |
-| `report.export(destination, ...)` | `include_pdp=False`, `include_dependence=False`, `auto_color=False`, `shap_kwargs=None`, `pdp_kwargs=None`, `shap_result=None`; destination is a directory or `.xlsx` path |
-| `report.pdp(features, ...)` | One/two feature names; `grids=None`, `grid_size=20`, `percentiles=(.05, .95)`, `weights=None`, `max_samples=None` |
-| `report.ice(feature, ...)` | One name; `grid=None`, `grid_size=20`, `percentiles=(.05, .95)`, `centered=False`, `reference=None`, `display_rows=100`, `weights=None`, `max_samples=None` |
-| `report.ale(features, ...)` | One/two numeric names; `bins=None` (20 or 10 per axis), `edges=None`, `weights=None`, `max_samples=None`, `xlim=None` |
+| `report.export(destination, ...)` | `include_pdp=False`, `include_dependence=False`, `auto_color=False`, `shap_kwargs=None`, `pdp_kwargs=None`, `shap_result=None`, `cap_outliers=False`, `missing_value=None`. The destination is a directory or `.xlsx` path. |
+| `report.pdp(features, ...)` | One or two feature names. `grids=None`, `grid_size=20`, `percentiles=(.05, .95)`, `weights=None`, `max_samples=None`, `missing_value=None` |
+| `report.ice(feature, ...)` | One feature name. `grid=None`, `grid_size=20`, `percentiles=(.05, .95)`, `centered=False`, `reference=None`, `display_rows=100`, `weights=None`, `max_samples=None`, `missing_value=None` |
+| `report.ale(features, ...)` | One or two numeric feature names. `bins=None` (20 or 10 per axis), `edges=None`, `weights=None`, `max_samples=None`, `xlim=None`, `missing_value=None` |
 
 Use mappings for `grids` and `edges`, such as `{"driver_age": [18, 30, 50, 80]}`.
-Explicit ALE edges must cover all selected nonmissing values. Without an ICE
-`reference`, centering uses the middle numeric grid point or first category.
+Explicit ALE edges must cover all selected nonmissing values. ICE centering
+defaults to the middle nonmissing numeric grid point or the first category
+when `reference` is omitted.
 All supplied weight arrays align to the original explanation population, before
 `max_samples` sampling. A zero-weight SHAP segment has undefined summary values
 (nulls). A sampled population needs positive total averaging weight.
@@ -715,13 +750,21 @@ the `excel` extra (`pip install -e '.[explain,excel]'`, included in `all`) to us
 this format:
 
 ```python
-report.export("output/explanations.xlsx", include_pdp=True, include_dependence=True,
-              auto_color=False, shap_result=importance)
+report.export(
+    "output/explanations.xlsx",
+    shap_result=importance,
+    include_pdp=True,
+    include_dependence=True,
+    missing_value={"prior_claim_count": -999_999_999},
+)
 ```
 
 The workbook embeds all requested plots on `Charts` and includes SHAP importance,
 feature samples, PDP values and support, and settings on separate worksheets.
 The folder export also includes row-level SHAP contributions and predictions.
+In either format, `missing_value` applies to the SHAP plots and optional PDPs.
+Set `pdp_kwargs["missing_value"]` to override the sentinel for PDP calculations
+and plots. The figures use the full range unless you pass `cap_outliers=True`.
 
 `shap_result` reuses an existing result from the report, including a weighted
 member diagnostic. If

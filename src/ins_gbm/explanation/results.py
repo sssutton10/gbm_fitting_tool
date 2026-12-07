@@ -1,7 +1,10 @@
 """Reusable explanation tables and presentation figures."""
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
+from functools import partial
 import json
+from numbers import Real
 from pathlib import Path
 
 import numpy as np
@@ -26,6 +29,84 @@ def _metadata(directory, settings):
     (Path(directory) / "settings.json").write_text(
         json.dumps(settings, indent=2, default=lambda x: x.item() if isinstance(x, np.generic) else str(x))
     )
+
+
+def _validate_missing_value(missing_value):
+    """Accept a finite numeric sentinel or a mapping of feature names to sentinels."""
+    sentinels = missing_value.values() if isinstance(missing_value, Mapping) else [missing_value]
+    for sentinel in sentinels:
+        if sentinel is not None and (not isinstance(sentinel, Real) or isinstance(sentinel, bool)
+                                     or not np.isfinite(float(sentinel))):
+            raise ValueError("missing_value must be a finite number or a mapping of features to finite numbers")
+    return dict(missing_value) if isinstance(missing_value, Mapping) else missing_value
+
+
+def _feature_missing_value(missing_value, name):
+    return missing_value.get(name) if isinstance(missing_value, Mapping) else missing_value
+
+
+def _sentinel_at_precision(sentinel, dtype):
+    if sentinel is not None and dtype == np.float32:
+        with np.errstate(over="ignore"):
+            rounded = float(np.float32(sentinel))
+        if np.isfinite(rounded):
+            return rounded
+    return sentinel
+
+
+def _sentinel_mask(values, sentinel):
+    # Match the precision of model inputs encoded as Float32.
+    if sentinel is None:
+        return np.zeros(len(values), dtype=bool)
+    if values.dtype.kind == "O":
+        values = values.astype(float)
+    sentinel = _sentinel_at_precision(sentinel, values.dtype)
+    return np.isfinite(values) & (values == sentinel)
+
+
+def _position_missing(values, missing):
+    """Give missing values a distinct coordinate below the finite observed range."""
+    if not missing.any():
+        return values, None
+    observed = values[np.isfinite(values) & ~missing]
+    position = 0.
+    if observed.size:
+        lower, upper = float(observed.min()), float(observed.max())
+        span = .1 * upper - .1 * lower
+        position = lower - (span or .05 * abs(lower) or 1.)
+        if not np.isfinite(position) or position >= lower:
+            position = np.nextafter(lower, -np.inf)
+    return np.where(missing, position, values), position
+
+
+def _label_missing_tick(ax, position):
+    if position is None:
+        return
+    from matplotlib.ticker import AutoLocator, ScalarFormatter
+
+    class MissingLocator(AutoLocator):
+        def __call__(self):
+            ticks = super().__call__()
+            lower, upper = sorted(self.axis.get_view_interval())
+            if not lower <= position <= upper:
+                return ticks
+            # Leave room between the Missing label and nearby numeric labels.
+            spacing = .06 * (upper - lower)
+            return np.sort(np.r_[ticks[np.abs(ticks - position) >= spacing], position])
+
+    class MissingFormatter(ScalarFormatter):
+        def __call__(self, value, pos=None):
+            return "Missing" if value == position else super().__call__(value, pos)
+
+    ax.xaxis.set_major_locator(MissingLocator())
+    ax.xaxis.set_major_formatter(MissingFormatter())
+
+
+def _include_missing_tick(limits, position):
+    if limits is not None and position is not None:
+        padding = .05 * limits[1] - .05 * position
+        limits[0] = min(limits[0], position - padding)
+    return limits
 
 
 def _validate_axis_limits(limits, argument):
@@ -135,7 +216,7 @@ class EffectResult:
     support: pl.DataFrame
     settings: dict
 
-    def plot(self, output_path=None, *, xlim=None, ylim=None, cap_outliers=True):
+    def plot(self, output_path=None, *, xlim=None, ylim=None, cap_outliers=False, missing_value=None):
         """Plot stored effects with observed support, without recalculating them.
 
         Parameters
@@ -154,9 +235,13 @@ class EffectResult:
         ylim : pair of float or None, optional
             Displayed prediction or effect bounds for a one-feature plot.
             Use None for either bound to keep that end automatic.
-        cap_outliers : bool, default=True
+        cap_outliers : bool, default=False
             Clip extreme values on numeric plot axes without explicit limits.
             For two-feature heatmaps, cap the effect color scale.
+        missing_value : number or mapping, optional
+            Numeric sentinel or feature-to-sentinel mapping. A matching grid
+            value is labeled Missing and placed below the observed numeric
+            coordinates on curves. None uses the result's stored setting.
 
         Returns
         -------
@@ -169,6 +254,11 @@ class EffectResult:
 
         features = self.settings["features"]
         kind = self.settings["method"]
+        missing_value = _validate_missing_value(self.settings.get("missing_value") if missing_value is None
+                                                else missing_value)
+        metadata = self.settings["feature_metadata"]
+        sentinels = [_feature_missing_value(missing_value, feature) if metadata[feature]["kind"] == "numeric"
+                     else None for feature in features]
         x_limits = _validate_axis_limits(self.settings.get("xlim") if xlim is None else xlim, "xlim")
         y_limits = _validate_axis_limits(ylim, "ylim")
         if x_limits is not None and (len(features) != 1 or
@@ -179,6 +269,7 @@ class EffectResult:
         value_column = "effect" if kind == "ale" else "prediction"
         fig, (ax, density) = plt.subplots(2, 1, figsize=(8, 6), height_ratios=[4, 1])
         x_cap, y_cap = None, None
+        missing_position = None
         if len(features) == 2:
             xs = self.table["value"].unique(maintain_order=True).to_list()
             ys = self.table["value_2"].unique(maintain_order=True).to_list()
@@ -194,8 +285,10 @@ class EffectResult:
                 below, above = np.nanmin(z) < lower, np.nanmax(z) > upper
                 extend = "both" if below and above else "min" if below else "max"
             im = ax.imshow(z, origin="lower", aspect="auto", **color_options)
-            ax.set_xticks(range(len(xs)), [_label(v) for v in xs], rotation=45, ha="right")
-            ax.set_yticks(range(len(ys)), [_label(v) for v in ys])
+            ax.set_xticks(range(len(xs)), ["Missing" if v == sentinels[0] and v is not None else _label(v)
+                                            for v in xs], rotation=45, ha="right")
+            ax.set_yticks(range(len(ys)), ["Missing" if v == sentinels[1] and v is not None else _label(v)
+                                            for v in ys])
             ax.set_ylabel(features[1])
             fig.colorbar(im, ax=ax, extend=extend,
                          label=self.settings["units"] + (" (centered effect)" if kind == "ale" else ""))
@@ -203,10 +296,15 @@ class EffectResult:
                 ax.scatter(xs.index(cell["value"]), ys.index(cell["value_2"]), color="white", edgecolors="black", marker="X", s=55)
         else:
             values = self.table["value"].unique(maintain_order=True).to_list()
-            numeric = self.settings["feature_metadata"][features[0]]["kind"] == "numeric"
+            numeric = metadata[features[0]]["kind"] == "numeric"
             x = np.asarray(values, dtype=float) if numeric else np.arange(len(values))
+            order = slice(None)
+            if numeric and sentinels[0] is not None:
+                x, missing_position = _position_missing(x, _sentinel_mask(x, sentinels[0]))
+                if missing_position is not None:
+                    order = np.argsort(x)
             if cap_outliers and numeric and x_limits is None:
-                x_cap = _outlier_limits(x)
+                x_cap = _include_missing_tick(_outlier_limits(x[x != missing_position]), missing_position)
             if kind == "ice":
                 ids = self.table["row"].unique(maintain_order=True).to_list()
                 cap = self.settings.get("display_rows", 100)
@@ -216,14 +314,14 @@ class EffectResult:
                     y = self.table.filter(pl.col("row") == int(row_id))[value_column]
                     displayed.append(y.to_numpy())
                     if numeric:
-                        ax.plot(x, y, alpha=.25)
+                        ax.plot(x[order], y.to_numpy()[order], alpha=.25)
                     else:
                         ax.scatter(x, y, alpha=.25, s=12)
                 y_values = np.concatenate(displayed) if displayed else []
             else:
                 y_values = self.table[value_column].to_numpy()
                 if numeric:
-                    ax.plot(x, self.table[value_column], marker="o")
+                    ax.plot(x[order], y_values[order], marker="o")
                 else:
                     ax.scatter(x, self.table[value_column])
             if cap_outliers and y_limits is None:
@@ -235,6 +333,7 @@ class EffectResult:
             ax.set_xlim(*x_limits)
         else:
             _set_plot_limits(ax, x_cap)
+        _label_missing_tick(ax, missing_position)
         _set_plot_limits(ax, y_cap if y_limits is None else y_limits, vertical=True)
         if x_cap is not None or y_cap is not None:
             _label_clipped_outliers(ax)
@@ -253,7 +352,7 @@ class EffectResult:
             density.set_axis_off()
         return _save(fig, output_path)
 
-    def export(self, directory):
+    def export(self, directory, *, xlim=None, ylim=None, cap_outliers=False, missing_value=None):
         """Write effect tables, settings, and figures from this stored result.
 
         Parameters
@@ -264,6 +363,8 @@ class EffectResult:
             Existing files with these names are overwritten.
             Plot errors are printed to stderr. Tables and settings are written
             before the figures are attempted.
+        xlim, ylim, cap_outliers, missing_value : optional
+            Display options forwarded to ``plot()``.
 
         Returns
         -------
@@ -275,7 +376,8 @@ class EffectResult:
         self.table.write_csv(Path(directory) / "effects.csv")
         self.support.write_csv(Path(directory) / "support.csv")
         title = f"{self.settings['method'].upper()}: {', '.join(self.settings['features'])}"
-        _save_plot(self.plot, Path(directory) / "effect", title)
+        plot = partial(self.plot, xlim=xlim, ylim=ylim, cap_outliers=cap_outliers, missing_value=missing_value)
+        _save_plot(plot, Path(directory) / "effect", title)
 
 
 @dataclass
@@ -399,7 +501,7 @@ class ShapResult:
             pl.col("row").n_unique().alias("n_rows"),
         )
 
-    def plot_importance(self, top_n=20, groups=None, output_path=None, *, xlim=None, cap_outliers=True):
+    def plot_importance(self, top_n=20, groups=None, output_path=None, *, xlim=None, cap_outliers=False):
         """Plot a horizontal bar chart of weighted mean absolute SHAP values.
 
         Parameters
@@ -416,7 +518,7 @@ class ShapResult:
         xlim : pair of float or None, optional
             Displayed bounds for mean absolute contributions. Use None for
             either bound to keep that end automatic.
-        cap_outliers : bool, default=True
+        cap_outliers : bool, default=False
             Clip extreme bar lengths when xlim is omitted.
 
         Returns
@@ -446,9 +548,10 @@ class ShapResult:
         self._label_plot(ax)
         return _save(fig, output_path)
 
-    def _plot_data(self, names):
+    def _plot_data(self, names, missing_value, *, position_missing=False):
         """Encode categorical values for SHAP and retain readable display labels."""
         numeric_data, display_data = [], []
+        missing_positions = {}
         metadata = self.settings.get("feature_metadata", {})
         for name in names:
             feature = self.samples[name]
@@ -456,6 +559,13 @@ class ShapResult:
             if feature.dtype.is_numeric() and kind != "categorical":
                 values = feature.cast(pl.Float64).to_numpy().copy()
                 values[~np.isfinite(values)] = np.nan
+                sentinel = _feature_missing_value(missing_value, name)
+                if sentinel is not None:
+                    missing = _sentinel_mask(feature.to_numpy(), sentinel) | np.isnan(values)
+                    if position_missing:
+                        values, missing_positions[name] = _position_missing(values, missing)
+                    else:
+                        values[missing] = np.nan
                 display = values.astype(object)
                 if not np.isfinite(values).any():
                     values[:] = 0.
@@ -469,9 +579,9 @@ class ShapResult:
                 display = labels.to_numpy()
             numeric_data.append(values)
             display_data.append(display)
-        return np.column_stack(numeric_data), np.column_stack(display_data)
+        return np.column_stack(numeric_data), np.column_stack(display_data), missing_positions
 
-    def plot_beeswarm(self, top_n=20, output_path=None, *, xlim=None, cap_outliers=True):
+    def plot_beeswarm(self, top_n=20, output_path=None, *, xlim=None, cap_outliers=False, missing_value=None):
         """Plot per-row SHAP contributions colored by feature values.
 
         Parameters
@@ -487,8 +597,11 @@ class ShapResult:
             Displayed bounds for signed contributions. Use None for either
             bound to keep that end automatic. Off-screen points are bounded
             for packing.
-        cap_outliers : bool, default=True
+        cap_outliers : bool, default=False
             Clip extreme contributions when xlim is omitted.
+        missing_value : number or mapping, optional
+            Numeric sentinel or feature-to-sentinel mapping for the feature
+            colors. Missing values use a neutral color.
 
         Returns
         -------
@@ -500,6 +613,7 @@ class ShapResult:
         import shap
 
         limits = _validate_axis_limits(xlim, "xlim")
+        missing_value = _validate_missing_value(missing_value)
         names = self.summary().head(top_n)["feature"].to_list()
         fig, ax = plt.subplots(figsize=(8, max(4, len(names) * .35)))
         if names:
@@ -508,7 +622,7 @@ class ShapResult:
             ).agg(pl.col("contribution").mean())
             values = (averaged.pivot(on="feature", index="row", values="contribution")
                       .sort("row").select(names).to_numpy())
-            _, display = self._plot_data(names)
+            _, display, _ = self._plot_data(names, missing_value)
             if cap_outliers and limits is None:
                 limits = _outlier_limits(values, include_zero=True)
                 if limits is not None:
@@ -528,7 +642,7 @@ class ShapResult:
         self._label_plot(ax)
         return _save(fig, output_path)
 
-    def plot_waterfall(self, row=0, repeat=0, top_n=20, output_path=None, *, xlim=None):
+    def plot_waterfall(self, row=0, repeat=0, top_n=20, output_path=None, *, xlim=None, missing_value=None):
         """Show how signed contributions connect one baseline to its prediction.
 
         Parameters
@@ -549,6 +663,8 @@ class ShapResult:
         xlim : pair of float or None, optional
             Displayed bounds on the stored prediction scale, including the
             baseline and signed steps. Use None to keep either end automatic.
+        missing_value : number or mapping, optional
+            Numeric sentinel or feature-to-sentinel mapping for value labels.
 
         Returns
         -------
@@ -569,6 +685,14 @@ class ShapResult:
         labels = table["feature"].to_list()
         sample = self.samples.select(labels).row(row)
         display = np.asarray(["missing" if value is None else value for value in sample], dtype=object)
+        missing_value = _validate_missing_value(missing_value)
+        metadata = self.settings.get("feature_metadata", {})
+        for index, name in enumerate(labels):
+            sentinel = _feature_missing_value(missing_value, name)
+            series = self.samples[name]
+            if sentinel is not None and series.dtype.is_numeric() and metadata.get(name, {}).get("kind") != "categorical":
+                if _sentinel_mask(series.slice(row, 1).to_numpy(), sentinel)[0]:
+                    display[index] = "missing"
         explanation = shap.Explanation(values=table["contribution"].to_numpy(),
                                        base_values=pred["base_value"][0],
                                        data=display, feature_names=labels)
@@ -585,7 +709,7 @@ class ShapResult:
         return _save(fig, output_path)
 
     def plot_dependence(self, feature, color_by=None, output_path=None, *, auto_color=False,
-                        xlim=None, ylim=None, cap_outliers=True):
+                        xlim=None, ylim=None, cap_outliers=False, missing_value=None):
         """Plot a feature's observed values against its stored SHAP contributions.
 
         Parameters
@@ -605,13 +729,18 @@ class ShapResult:
             With ``color_by=None``, use SHAP's automatic interaction ranking
             to select a feature for coloring.
         xlim : pair of float or None, optional
-            Displayed feature bounds for a numeric feature.
+            Displayed bounds for a numeric feature. Use None for either bound
+            to keep that end automatic.
         ylim : pair of float or None, optional
             Displayed bounds for signed contributions. Use None for either
             bound to keep that end automatic.
-        cap_outliers : bool, default=True
+        cap_outliers : bool, default=False
             Clip extreme feature values and contributions on axes whose limits
             are omitted.
+        missing_value : number or mapping, optional
+            Finite numeric sentinel or mapping keyed by feature name. Matching
+            inputs appear below the lowest nonmissing value at a tick labeled
+            Missing. The stored sample values and contributions are preserved.
 
         Returns
         -------
@@ -640,7 +769,8 @@ class ShapResult:
             names.append(color_by)
         elif auto_color and color_by is None:
             names = self.samples.columns
-        data, display = self._plot_data(names)
+        data, display, missing_positions = self._plot_data(
+            names, _validate_missing_value(missing_value), position_missing=True)
         primary = names.index(feature)
         # The dependence renderer needs companion feature values for coloring.
         # It only reads the primary column of the contribution matrix.
@@ -655,9 +785,13 @@ class ShapResult:
         fig, ax = plt.subplots(figsize=(8, 5))
         shap.dependence_plot(primary, plot_values, data, feature_names=names, display_features=display,
                              interaction_index=interaction, ax=ax, show=False)
-        x_cap = _outlier_limits(data[:, primary]) if cap_outliers and numeric and x_limits is None else None
+        missing_position = missing_positions.get(feature)
+        x = data[:, primary]
+        x_cap = (_include_missing_tick(_outlier_limits(x[x != missing_position]), missing_position)
+                 if cap_outliers and numeric and x_limits is None else None)
         y_cap = _outlier_limits(contributions, include_zero=True) if cap_outliers and y_limits is None else None
         _set_plot_limits(ax, x_cap if x_limits is None else x_limits)
+        _label_missing_tick(ax, missing_position)
         _set_plot_limits(ax, y_cap if y_limits is None else y_limits, vertical=True)
         if x_cap is not None or y_cap is not None:
             _label_clipped_outliers(ax)
@@ -665,7 +799,8 @@ class ShapResult:
         self._label_plot(ax)
         return _save(fig, output_path)
 
-    def export(self, directory, *, include_dependence=False, auto_color=False):
+    def export(self, directory, *, include_dependence=False, auto_color=False, cap_outliers=False,
+               missing_value=None):
         """Write stored SHAP tables, settings, and figures to disk.
 
         Parameters
@@ -685,6 +820,12 @@ class ShapResult:
             Include an individual SHAP dependence plot for every feature.
         auto_color : bool, default=False
             Use SHAP's approximate interaction ranking to color dependence plots.
+        cap_outliers : bool, default=False
+            Clip extreme values on applicable plot axes.
+        missing_value : number or mapping, optional
+            Finite numeric sentinel or mapping keyed by feature name. Applies
+            to beeswarm colors and optional dependence plots in both export
+            formats.
 
         Returns
         -------
@@ -692,4 +833,5 @@ class ShapResult:
         """
         from .export import export_explanations
 
-        export_explanations(self, directory, include_dependence=include_dependence, auto_color=auto_color)
+        export_explanations(self, directory, include_dependence=include_dependence, auto_color=auto_color,
+                            cap_outliers=cap_outliers, missing_value=missing_value)

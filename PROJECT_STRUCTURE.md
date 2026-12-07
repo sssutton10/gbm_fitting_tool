@@ -1559,11 +1559,16 @@ verification policy and disclose it in member metadata. Preprocessing pools
 remain independent. This differs from ensemble fitting's worker-level threading.
 
 `explanation/results.py` provides Polars tables, summaries, and SHAP-rendered
-attribution plots.
+attribution plots. Plots show the full range by default and offer
+`cap_outliers=True` on applicable axes and heatmap color scales. The result
+plotters use `missing_value` to display numeric sentinels without stretching
+the feature axis. The report uses the sentinel as a separate PDP/ICE grid point
+when observed and excludes matching rows from ALE.
 `explanation/export.py` writes SHAP results and optional per-feature charts to
 a folder or one Excel workbook. `ExplanationReport.export()` can compute
 one-variable PDPs for every feature and use either a newly computed or stored
-SHAP result. On an ensemble report, the PDPs explain the combined prediction.
+SHAP result. Both destinations accept `cap_outliers` and `missing_value`.
+On an ensemble report, the PDPs explain the combined prediction.
 Workbook export uses the optional `excel` extra and embeds plots with their
 data and settings. Explanation exports are independent of model persistence
 and `EvaluationReport.export()`. Loaded artifacts need original scoring and

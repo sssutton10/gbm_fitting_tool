@@ -6,7 +6,8 @@ From the repository root:
 
 The default uses Random Forest and core dependencies. --shap requires the
 explain extra; --native adds a LightGBM member with native categories.
-See docs/explanations.md for settings, interpretation, and output schemas.
+Plots show the full range by default. See docs/explanations.md for optional
+clipping, numeric missing-value sentinels, and export settings.
 """
 
 from __future__ import annotations

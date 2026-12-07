@@ -201,6 +201,13 @@ values.export(out / "explanations" / "shap")
 report.pdp("driver_age", grid_size=10, max_samples=1000).export(out / "explanations" / "age")
 ```
 
+Plots show the full range by default. Set `cap_outliers=True` for clipping.
+For an input with a numeric missing-value sentinel, pass a mapping such as
+`missing_value={"driver_age": -999_999_999}` to `values.plot_dependence()` or
+`report.export()`. Use the actual feature name and sentinel from the scoring
+data. See
+[display limits and missing-value sentinels](../docs/explanations.md#display-limits-for-explanation-plots).
+
 Choose `manifest["best_blend"]` instead of `manifest["winner"]` to explain the
 locked best blend. No weight optimization or model refit occurs. Keep enough
 memory available to load the retained members together; unlike the search's

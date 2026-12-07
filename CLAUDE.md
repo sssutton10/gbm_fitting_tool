@@ -105,7 +105,11 @@ src/ins_gbm/
 - Return `ShapResult`/`EffectResult` with Polars tables and independent exports.
   `ExplanationReport.export()` bundles aggregate SHAP plots with opt-in
   per-feature PDPs and SHAP dependence plots. Auto-color applies to dependence
-  plots. Ensemble PDPs use the combined predictor. A `.xlsx` destination
+  plots. Plot ranges are full by default. `cap_outliers=True` opts into
+  clipping. Pass `missing_value` as a numeric sentinel or feature mapping to
+  individual charts and exports. PDP/ICE can evaluate an observed sentinel
+  separately, and ALE excludes matching rows before binning.
+  Ensemble PDPs use the combined predictor. A `.xlsx` destination
   embeds the selected charts and tables through the optional `excel` extra.
   Model `.save()` and `EvaluationReport.export()` do not include explanations.
   SHAP imports lazily from the optional `explain` extra; PDP/ICE/ALE use core deps.

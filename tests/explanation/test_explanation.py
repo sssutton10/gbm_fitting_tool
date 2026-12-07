@@ -205,9 +205,9 @@ def test_effect_plot_caps_extreme_feature_and_prediction(method):
     report = analytic(data, lambda f: 1 + f["x"].to_numpy()).explain(data)
     grid = [0., 1., 2., 1000.]
     result = report.pdp("x", grids={"x": grid}) if method == "pdp" else report.ice("x", grid=grid)
-    automatic = result.plot()
-    full = result.plot(cap_outliers=False)
-    manual_x = result.plot(xlim=(None, None))
+    automatic = result.plot(cap_outliers=True)
+    full = result.plot()
+    manual_x = result.plot(xlim=(None, None), cap_outliers=True)
     try:
         ax = automatic.axes[0]
         assert 2 < ax.get_xlim()[1] < 10
@@ -231,7 +231,7 @@ def test_effect_heatmap_caps_color_scale_and_keeps_grid():
     report = analytic(data, lambda f: 1 + f["x"].to_numpy() + f["z"].to_numpy()
                       + 1000 * ((f["x"] == 3) & (f["z"] == 3)).to_numpy()).explain(data)
     result = report.pdp(["x", "z"], grids={"x": range(4), "z": range(4)})
-    automatic, full = result.plot(), result.plot(cap_outliers=False)
+    automatic, full = result.plot(cap_outliers=True), result.plot()
     try:
         image = automatic.axes[0].images[0]
         assert image.get_clim()[1] < 10
@@ -471,8 +471,8 @@ def test_shap_plot_limits_preserve_outliers_in_stored_values(tmp_path):
                                  "prediction": [1., 2., 3., 1002.]})
     result = ShapResult(contributions, predictions, pl.DataFrame({"x": [0., 1., 2., 1000.]}),
                         {"units": "response", "feature_metadata": {"x": {"kind": "numeric"}}}, np.ones(4))
-    full = result.plot_dependence("x", cap_outliers=False)
-    automatic = result.plot_dependence("x")
+    full = result.plot_dependence("x")
+    automatic = result.plot_dependence("x", cap_outliers=True)
     capped = result.plot_dependence("x", ylim=(None, 2), output_path=tmp_path / "capped.svg")
     assert full.axes[0].get_ylim()[1] > 1000
     assert full.axes[0].get_xlim()[1] > 1000
@@ -484,7 +484,7 @@ def test_shap_plot_limits_preserve_outliers_in_stored_values(tmp_path):
                                contributions["contribution"])
     assert (tmp_path / "capped.svg").is_file()
 
-    automatic_swarm = result.plot_beeswarm()
+    automatic_swarm = result.plot_beeswarm(cap_outliers=True)
     assert 1 < automatic_swarm.axes[0].get_xlim()[1] < 10
     swarm = result.plot_beeswarm(xlim=(-2, 2))
     assert swarm.axes[0].get_xlim() == (-2, 2)
@@ -504,6 +504,73 @@ def test_shap_plot_limits_preserve_outliers_in_stored_values(tmp_path):
         result.plot_beeswarm(xlim=(None, np.inf))
 
 
+@pytest.mark.parametrize("excel", [False, True])
+def test_missing_sentinel_is_displayed_in_single_plots_and_report_export(tmp_path, monkeypatch, excel):
+    pytest.importorskip("shap")
+    if excel:
+        pytest.importorskip("xlsxwriter")
+    import matplotlib.pyplot as plt
+    from matplotlib.figure import Figure
+
+    sentinel = -999_999_999
+    missing_value = {"x": sentinel}
+    data = population()
+    data = data.with_features(data.features.with_columns(
+        pl.when(pl.col("z") == 0).then(sentinel).otherwise(pl.col("x")).cast(pl.Float32).alias("x")))
+    stored_sentinel = float(np.float32(sentinel))
+    report = analytic(data, lambda f: 2 + np.where(f["x"].to_numpy() == stored_sentinel, 50,
+                                                 f["x"].to_numpy())).explain(data, background=data)
+    result = report.shap(engine="permutation", n_permutations=1)
+
+    dependence = result.plot_dependence("x", missing_value=sentinel, color_by="z")
+    ax = dependence.axes[0]
+    try:
+        points = np.asarray(ax.collections[0].get_offsets())
+        missing_x = next(tick for tick in ax.get_xticklabels() if tick.get_text() == "Missing").get_position()[0]
+        assert -1 < missing_x < 0
+        assert np.count_nonzero(points[:, 0] == missing_x) == 4
+        assert len(points) == data.features.height
+        assert ax.get_xlim()[0] > -1
+        assert ax.get_ylim()[1] > points[:, 1].max()
+    finally:
+        plt.close(dependence)
+
+    pdp = report.pdp("x", missing_value=missing_value, grid_size=4, percentiles=(0, 1))
+    assert pdp.table["value"].to_list() == [stored_sentinel, 0, 1, 2, 3]
+    assert pdp.support["count"].to_list() == [4, 3, 3, 3, 3]
+    assert pdp.table["prediction"][0] == 52
+    assert result.samples["x"].min() == stored_sentinel
+    ale = report.ale("x", bins=2, missing_value={"x": 3})
+    assert ale.settings["excluded_missing_rows"] == 7
+
+    saved_missing = set()
+    savefig = Figure.savefig
+
+    def save(figure, path, **kwargs):
+        ax = figure.axes[0]
+        if any(tick.get_text() == "Missing" for tick in ax.get_xticklabels()):
+            assert ax.get_xlim()[0] > -1
+            saved_missing.add("dependence" if ax.get_ylabel().startswith("SHAP") else ax.get_title().split()[0].lower())
+        return savefig(figure, path, **kwargs)
+
+    monkeypatch.setattr(Figure, "savefig", save)
+    destination = tmp_path / ("bundle.xlsx" if excel else "bundle")
+    report.export(destination, shap_result=result, include_dependence=True, include_pdp=True,
+                  missing_value=missing_value)
+    assert saved_missing == {"dependence", "pdp"}
+    if excel:
+        assert destination.is_file()
+    else:
+        assert pl.read_csv(destination / "samples.csv")["x"].min() == stored_sentinel
+        assert pl.read_csv(destination / "pdp" / "001_x" / "effects.csv")["value"].min() == stored_sentinel
+        saved_missing.clear()
+        result.export(tmp_path / "shap", include_dependence=True, missing_value=missing_value)
+        assert saved_missing == {"dependence"}
+        saved_missing.clear()
+        report.ice("x", grid=[0, 3, sentinel], missing_value=missing_value).export(tmp_path / "ice")
+        assert saved_missing == {"ice"}
+
+
 def test_shap_importance_caps_extreme_bar_with_zero_origin():
     pytest.importorskip("shap")
     import matplotlib.pyplot as plt
@@ -513,7 +580,7 @@ def test_shap_importance_caps_extreme_bar_with_zero_origin():
                                   "contribution": [1., 2., 3., 1000.]})
     result = ShapResult(contributions, pl.DataFrame(), pl.DataFrame({name: [0] for name in features}),
                         {"units": "response"}, np.ones(1))
-    figure = result.plot_importance()
+    figure = result.plot_importance(cap_outliers=True)
     try:
         ax = figure.axes[0]
         assert ax.get_xlim()[0] == 0
@@ -533,7 +600,7 @@ def test_shap_beeswarm_keeps_sparse_effects_visible():
     result = ShapResult(contributions, pl.DataFrame(), pl.DataFrame({"x": range(len(values))}),
                         {"units": "response", "feature_metadata": {"x": {"kind": "numeric"}}},
                         np.ones(len(values)))
-    figure = result.plot_beeswarm()
+    figure = result.plot_beeswarm(cap_outliers=True)
     try:
         lower, upper = figure.axes[0].get_xlim()
         assert -10 < lower < -2 < 0 < upper
