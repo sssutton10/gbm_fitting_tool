@@ -24,22 +24,25 @@ if TYPE_CHECKING:
 
 
 def _stacking_inputs(
-    preds: np.ndarray, data: ModelData, objective: str
+    preds: np.ndarray, data: ModelData | pl.DataFrame, objective: str
 ) -> tuple[np.ndarray, np.ndarray]:
     """Normalize response means by exposure/offset before taking log features.
 
     Poisson response is a rate when exposure is absent (the default).
     With count targets and explicit exposure, dividing by exposure gives a rate.
     An explicit offset is also divided out here and restored once in the final
-    response. Gamma only removes the offset.
+    response. Gamma only removes the offset. Raw feature frames have a unit baseline.
     """
-    data.validate_for_prediction()
-    baseline = np.ones(data.n_rows, dtype=np.float64)
-    with np.errstate(over="ignore", under="ignore", invalid="ignore"):
-        if data.offset is not None:
-            baseline *= np.exp(data.offset.to_numpy().astype(np.float64))
-        if objective == "poisson" and data.exposure is not None:
-            baseline *= data.exposure.to_numpy().astype(np.float64)
+    if isinstance(data, pl.DataFrame):
+        baseline = np.ones(data.height, dtype=np.float64)
+    else:
+        data.validate_for_prediction()
+        baseline = np.ones(data.n_rows, dtype=np.float64)
+        with np.errstate(over="ignore", under="ignore", invalid="ignore"):
+            if data.offset is not None:
+                baseline *= np.exp(data.offset.to_numpy().astype(np.float64))
+            if objective == "poisson" and data.exposure is not None:
+                baseline *= data.exposure.to_numpy().astype(np.float64)
     if not np.all(np.isfinite(baseline)) or np.any(baseline <= 0):
         raise ValueError("stacking exposure/offset baseline must be finite and positive")
     preds = np.asarray(preds, dtype=np.float64)
@@ -66,11 +69,12 @@ class FittedStackingEnsemble:
     oof_predictions: np.ndarray | None  # omitted from persisted artifacts
     distribution_aware: bool = False
 
-    def predict(self, data: ModelData) -> pl.Series:
+    def predict(self, data: ModelData | pl.DataFrame) -> pl.Series:
         """Stack base model predictions and apply the meta-learner.
 
         Args:
-            data (ModelData): Model data to fit, transform, predict, or evaluate.
+            data (ModelData | pl.DataFrame): Raw scoring features or model data
+                with explicit scoring exposure and offset, when used.
         """
         base_preds = np.stack(
             [_predict_from_pipeline(p, data) for p in self.fitted_pipelines],
@@ -78,7 +82,9 @@ class FittedStackingEnsemble:
         )
         return self.predict_from_predictions(base_preds, data)
 
-    def predict_from_predictions(self, base_preds: np.ndarray, data: ModelData) -> pl.Series:
+    def predict_from_predictions(
+        self, base_preds: np.ndarray, data: ModelData | pl.DataFrame
+    ) -> pl.Series:
         """Apply the fitted meta-model to aligned response-scale base means."""
         if self.distribution_aware:
             objective = self.fitted_pipelines[0].fitted_model.objective

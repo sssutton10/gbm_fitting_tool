@@ -5,6 +5,7 @@ from dataclasses import replace
 from typing import TYPE_CHECKING
 
 import numpy as np
+import polars as pl
 
 from ins_gbm.data.dtypes import FIT_DTYPE
 from ins_gbm.data.folds import CVConfig, resolve_folds
@@ -71,26 +72,12 @@ def _validate_ensemble_pipelines(
                 raise ValueError(f"ensemble training rows are not aligned for {field}")
 
 
-def _apply_pipeline_transforms(pipeline: FittedPipeline, data: ModelData) -> ModelData:
-    """Apply a fitted pipeline's encoder, selector, and preprocessors to *data*.
-
-    Args:
-        pipeline ('FittedPipeline'): Fitted pipeline used for prediction or transformation.
-        data (ModelData): Model data to fit, transform, predict, or evaluate.
-    """
-    return pipeline._prepare_data(data)
-
-
-def _predict_from_pipeline(pipeline: FittedPipeline, data: ModelData) -> np.ndarray:
-    """Generate predictions through a fitted base pipeline.
-
-    Args:
-        pipeline ('FittedPipeline'): Fitted pipeline used for prediction or transformation.
-        data (ModelData): Model data to fit, transform, predict, or evaluate.
-    """
-    transformed = _apply_pipeline_transforms(pipeline, data)
+def _predict_from_pipeline(
+    pipeline: FittedPipeline, data: ModelData | pl.DataFrame
+) -> np.ndarray:
+    """Generate response predictions through a fitted base pipeline."""
     return (
-        pipeline.fitted_model.predict(transformed, prediction_type="response")
+        pipeline.predict(data, prediction_type="response")
         .to_numpy()
         .astype(FIT_DTYPE, copy=False)
     )

@@ -54,6 +54,10 @@ def test_ensemble_roundtrip_is_compact_and_preserves_evaluation(tmp_path, object
         assert result.ensemble.oof_predictions is not None
         assert restored.ensemble.oof_predictions is None
     np.testing.assert_allclose(restored.predict(data), before, rtol=1e-12)
+    feature_only = replace(data, exposure=None, offset=None, weight=None)
+    expected = result.predict(feature_only)
+    np.testing.assert_allclose(result.predict(feature_only.features), expected, rtol=1e-12)
+    np.testing.assert_allclose(restored.predict(feature_only.features), expected, rtol=1e-12)
     np.testing.assert_allclose(
         restored.evaluate(data).metrics()["value"], result.evaluate(data).metrics()["value"],
         rtol=1e-12,

@@ -43,11 +43,12 @@ class FittedBlendingEnsemble:
         self.__dict__.update(state)
         self.__dict__.setdefault("oof_configuration", {})
 
-    def predict(self, data: ModelData) -> pl.Series:
+    def predict(self, data: ModelData | pl.DataFrame) -> pl.Series:
         """Return the weighted-average prediction on *data*.
 
         Args:
-            data (ModelData): Model data to fit, transform, predict, or evaluate.
+            data (ModelData | pl.DataFrame): Raw scoring features or model data
+                with explicit scoring exposure and offset, when used.
         """
         stacked = np.stack(
             [_predict_from_pipeline(p, data) for p in self.fitted_pipelines],

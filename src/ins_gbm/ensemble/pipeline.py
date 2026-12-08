@@ -35,7 +35,7 @@ class EnsembleResult:
 
         save_ensemble(self, output_dir, include_training_data=include_training_data)
 
-    def predict(self, data: ModelData) -> pl.Series:
+    def predict(self, data: ModelData | pl.DataFrame) -> pl.Series:
         """Return predicted rates for Poisson rate targets with exposure omitted.
 
         This default workflow fits and combines rates directly. Optional count
@@ -43,7 +43,9 @@ class EnsembleResult:
         scoring exposure for rates. Gamma returns expected severity.
 
         Args:
-            data (ModelData): Model data to fit, transform, predict, or evaluate.
+            data (ModelData | pl.DataFrame): Raw scoring features. Use ModelData
+                to supply scoring exposure or offset. A DataFrame needs only
+                the features required by the fitted members.
         """
         return self.ensemble.predict(data)
 

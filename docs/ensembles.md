@@ -126,8 +126,12 @@ rates are supported. No exposure is inferred or applied. Optional
 `ModelData.weight` supplies observation weights independently.
 
 ```python
-predicted_rates = result.predict(scoring_data)  # exposure remains None
+predicted_rates = result.predict(scoring_features)  # Raw Polars DataFrame
 ```
+
+The frame needs the raw input columns used by the fitted members. Each member
+applies its fitted preprocessing. Supply `ModelData` when scoring with explicit
+exposure or offsets.
 
 Blending, stacking, seed averaging, bagging, tuning, and outer CV all follow this
 same convention. `response` and `rate` predictions coincide without exposure.
